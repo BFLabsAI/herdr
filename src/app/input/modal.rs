@@ -1113,11 +1113,13 @@ impl App {
                 .map(split_profile_menu_label),
         );
         self.state.pending_workspace_create_request = Some(request_id);
-        let area = self.state.view.terminal_area;
+        // This menu is not anchored to anything the user clicked, so centre it
+        // instead of pinning it to a corner.
+        let (x, y) = centered_menu_origin(self.state.view.terminal_area, &items);
         self.state.context_menu = Some(ContextMenuState::with_dynamic_items(
             ContextMenuKind::NewWorkspaceProfile,
-            area.x + 2,
-            area.y + 2,
+            x,
+            y,
             items,
         ));
         self.state.mode = Mode::ContextMenu;
@@ -1467,6 +1469,29 @@ impl App {
             _ => leave_modal(&mut self.state),
         }
     }
+}
+
+/// Top-left corner that centres a menu of the given items inside `area`.
+///
+/// Menus opened from a click sit at the pointer; menus opened from an action
+/// have no anchor, so they are centred instead of hugging a corner.
+pub(crate) fn centered_menu_origin(area: ratatui::layout::Rect, items: &[String]) -> (u16, u16) {
+    // Mirrors the menu's own sizing: widest item plus borders and padding.
+    let width = items
+        .iter()
+        .map(|item| item.len() as u16)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(4)
+        .max(14)
+        .min(area.width.max(1));
+    let height = (items.len() as u16)
+        .saturating_add(2)
+        .min(area.height.max(1));
+    (
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+    )
 }
 
 /// Menu label for a profile: its name, plus the description when one is set.
@@ -2386,6 +2411,36 @@ mod tests {
             .iter()
             .position(|item| *item == label)
             .unwrap_or_else(|| panic!("menu item {label:?} not found"))
+    }
+
+    #[test]
+    fn an_unanchored_menu_is_centred_rather_than_pinned_to_a_corner() {
+        let area = ratatui::layout::Rect::new(26, 1, 80, 20);
+        let items = vec!["Normal shell".to_string(), "orquestrador".to_string()];
+
+        let (x, y) = centered_menu_origin(area, &items);
+
+        // Roughly centred: the gap on each side should match.
+        let width = 14u16.max("orquestrador".len() as u16 + 4);
+        assert_eq!(x, area.x + (area.width - width) / 2);
+        assert_eq!(y, area.y + (area.height - 4) / 2);
+        assert!(x > area.x, "not flush against the left edge");
+    }
+
+    #[tokio::test]
+    async fn the_space_persona_menu_opens_centred() {
+        let mut app = app_with_test_workspaces(&["main"]);
+        app.state.agent_profiles = vec![test_profile("orquestrador", None)];
+        app.state.view.terminal_area = ratatui::layout::Rect::new(26, 1, 80, 20);
+
+        app.begin_tui_workspace_create("test.workspace.create");
+
+        let menu = app.state.context_menu.as_ref().expect("persona menu");
+        assert!(
+            menu.x > app.state.view.terminal_area.x + 10,
+            "menu should be centred, not pinned near the left edge (x={})",
+            menu.x
+        );
     }
 
     #[tokio::test]

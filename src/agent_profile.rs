@@ -352,7 +352,7 @@ mod tests {
             resolved.argv,
             vec![
                 "claude".to_string(),
-                "--append-system-prompt".to_string(),
+                "--system-prompt".to_string(),
                 "You coordinate other agents.".to_string(),
             ]
         );
@@ -388,7 +388,7 @@ mod tests {
         let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
 
         // The empty prompt argument is dropped rather than passed as "".
-        assert_eq!(resolved.argv, vec!["claude", "--append-system-prompt"]);
+        assert_eq!(resolved.argv, vec!["claude", "--system-prompt"]);
     }
 
     #[test]
@@ -401,8 +401,39 @@ mod tests {
 
         assert_eq!(
             resolved.argv,
-            vec!["claude", "--append-system-prompt", "--model", "opus"]
+            vec!["claude", "--system-prompt", "--model", "opus"]
         );
+    }
+
+    #[test]
+    fn the_default_claude_harness_replaces_the_system_prompt() {
+        let (dir, prompt_path) = scratch_prompt("claude-default", "Voce e o orquestrador.");
+        let mut profile = profile("orquestrador");
+        profile.harness = Some("claude".into());
+        profile.prompt_file = Some(prompt_path.to_string_lossy().into_owned());
+
+        let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
+
+        // --append-system-prompt would leave Claude Code's own identity in
+        // charge, so the persona would not actually define the agent.
+        assert_eq!(
+            resolved.argv,
+            vec![
+                "claude".to_string(),
+                "--system-prompt".to_string(),
+                "Voce e o orquestrador.".to_string(),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn claude_append_is_available_for_layering_onto_claude_code() {
+        let merged = merge_harnesses(&[]);
+
+        let harness = find_harness(&merged, "claude-append").expect("append variant");
+
+        assert_eq!(harness.command[1], "--append-system-prompt");
     }
 
     #[test]
