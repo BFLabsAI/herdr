@@ -14,8 +14,14 @@ use crate::config::{
 };
 
 /// Directory holding persona prompt files.
+///
+/// Resolved next to the config file actually in use rather than the default
+/// config directory, so a custom `HERDR_CONFIG_PATH` keeps its prompts with it.
 pub fn prompts_dir() -> PathBuf {
-    crate::config::config_dir().join("prompts")
+    crate::config::config_path()
+        .parent()
+        .map(|dir| dir.join("prompts"))
+        .unwrap_or_else(|| crate::config::config_dir().join("prompts"))
 }
 
 /// Absolute path of a profile's prompt file, if it declares one. Relative
@@ -461,6 +467,23 @@ mod tests {
             std::env::current_dir().unwrap().join("orchestrator.md"),
             "a relative prompt must not depend on the process working directory"
         );
+    }
+
+    #[test]
+    fn prompts_live_next_to_the_config_file_in_use() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let dir = scratch_dir("prompts-dir");
+        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, dir.join("config.toml"));
+
+        let resolved = prompts_dir();
+
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        assert_eq!(
+            resolved,
+            dir.join("prompts"),
+            "a custom config path must keep its prompts alongside it"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

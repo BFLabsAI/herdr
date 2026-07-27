@@ -538,15 +538,39 @@ pub(crate) fn workspace_list_scrollbar_rect(app: &AppState, area: Rect) -> Optio
     ))
 }
 
+/// Rows reserved at the bottom of the agent area for the personas section.
+const PERSONAS_SECTION_ROWS: u16 = 2;
+/// Body height below which the personas section yields its rows to the running
+/// agents, so a short sidebar still shows them.
+const MIN_BODY_ROWS_FOR_PERSONAS: u16 = PERSONAS_SECTION_ROWS + 3;
+
 pub(crate) fn agent_panel_body_rect(area: Rect, has_scrollbar: bool) -> Rect {
     if area.width == 0 || area.height <= AGENT_PANEL_HEADER_ROWS {
         return Rect::default();
     }
 
     let body_y = area.y.saturating_add(AGENT_PANEL_HEADER_ROWS);
-    let body_height = (area.y + area.height).saturating_sub(body_y);
+    let mut body_height = (area.y + area.height).saturating_sub(body_y);
+    // Keep the personas section out of the running-agent list so the two are
+    // never mistaken for each other, and so it stays put while agents scroll.
+    // A cramped sidebar keeps every row for running agents instead.
+    if body_height >= MIN_BODY_ROWS_FOR_PERSONAS {
+        body_height -= PERSONAS_SECTION_ROWS;
+    }
     let body_width = area.width.saturating_sub(u16::from(has_scrollbar));
     Rect::new(area.x, body_y, body_width, body_height)
+}
+
+/// The personas section: a header row and the row that opens the editor.
+pub(crate) fn personas_section_rects(area: Rect) -> Option<(Rect, Rect)> {
+    if area.width == 0 || area.height < AGENT_PANEL_HEADER_ROWS + MIN_BODY_ROWS_FOR_PERSONAS {
+        return None;
+    }
+    let bottom = area.y + area.height;
+    Some((
+        Rect::new(area.x, bottom - PERSONAS_SECTION_ROWS, area.width, 1),
+        Rect::new(area.x, bottom - 1, area.width, 1),
+    ))
 }
 
 fn resolved_agent_rows(app: &AppState, entry: &AgentPanelEntry) -> Vec<Vec<ResolvedToken>> {
@@ -651,38 +675,20 @@ pub(crate) fn agent_panel_scroll_metrics(app: &AppState, area: Rect) -> crate::p
     }
 }
 
-/// Label of the trailing sidebar affordance that starts a new persona.
-pub(crate) const NEW_AGENT_ROW_LABEL: &str = "+ new agent";
+/// Header of the personas section, kept distinct from the AGENTS section so
+/// configured personas are never confused with agents currently running.
+pub(crate) const PERSONAS_SECTION_LABEL: &str = "personas";
+/// Row that opens the persona editor.
+pub(crate) const NEW_AGENT_ROW_LABEL: &str = "+ manage personas";
 
-/// Rect of the trailing "+ new agent" row, when the agent panel has room for it
-/// below the live agents. It is an affordance pinned after the entries rather
-/// than a scrollable entry, so it does not affect scroll metrics.
+/// Rect of the personas row, pinned to the last line of the sidebar's agent
+/// area. It is a separate section from the running-agent entries above it, and
+/// is not part of their scrollable list, so it does not affect scroll metrics.
 pub(crate) fn new_agent_row_rect(app: &AppState, area: Rect) -> Option<Rect> {
     if app.sidebar_collapsed {
         return None;
     }
-    let metrics = agent_panel_scroll_metrics(app, area);
-    let body = agent_panel_body_rect(area, should_show_scrollbar(metrics));
-    if body.width == 0 || body.height == 0 {
-        return None;
-    }
-
-    let entries = agent_panel_entries(app);
-    let scroll = app.agent_panel_scroll.min(metrics.max_offset_from_bottom);
-    let mut row_y = body.y;
-    let body_bottom = body.y + body.height;
-    for (index, detail) in entries.iter().enumerate().skip(scroll) {
-        let height = agent_entry_height_in_body(app, detail, body.height);
-        if row_y.saturating_add(height) > body_bottom {
-            break;
-        }
-        row_y = row_y
-            .saturating_add(height)
-            .saturating_add(agent_entry_gap(app, index, entries.len()))
-            .min(body_bottom);
-    }
-
-    (row_y < body_bottom).then(|| Rect::new(body.x, row_y, body.width, 1))
+    personas_section_rects(area).map(|(_, row)| row)
 }
 
 pub(crate) fn agent_panel_scrollbar_rect(app: &AppState, area: Rect) -> Option<Rect> {
@@ -1455,17 +1461,23 @@ fn render_agent_detail(
             .min(body_bottom);
     }
 
-    if let Some(row) = new_agent_row_rect(app, area) {
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::raw(" "),
-                Span::styled(
-                    NEW_AGENT_ROW_LABEL,
-                    Style::default().fg(p.overlay0).add_modifier(Modifier::DIM),
-                ),
-            ])),
-            row,
-        );
+    if !app.sidebar_collapsed {
+        if let Some((header, row)) = personas_section_rects(area) {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!(" {PERSONAS_SECTION_LABEL}"),
+                    Style::default().fg(p.overlay0).add_modifier(Modifier::BOLD),
+                ))),
+                header,
+            );
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!(" {NEW_AGENT_ROW_LABEL}"),
+                    Style::default().fg(p.subtext0),
+                ))),
+                row,
+            );
+        }
     }
 
     if let Some(track) = scrollbar_rect {

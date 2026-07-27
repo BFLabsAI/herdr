@@ -304,8 +304,8 @@ mod tests {
         assert_eq!(frame.hyperlinks, vec![uri.to_owned()]);
         assert_eq!(
             frame_digest(&frame),
-            // Changed by the trailing "+ new agent" sidebar affordance.
-            "62c9e371c1bf2705a5b6b2aae23b5f9d0d11bcc5f5c38b0f080f23e370a72d30"
+            // Changed by the personas sidebar section.
+            "2ce0040ed88c8ede9ea35bc987921d18aab4ab05f86fdbb567aa72a5726905fe"
         );
     }
 

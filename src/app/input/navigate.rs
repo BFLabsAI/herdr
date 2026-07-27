@@ -950,33 +950,6 @@ impl App {
         Ok(())
     }
 
-    /// Open a file in `$EDITOR` in an overlay pane. Used for persona prompts,
-    /// which are multi-paragraph and do not fit a single-line TUI input.
-    pub(crate) fn open_editor_pane_for(&mut self, path: &std::path::Path) {
-        let argv = match crate::platform::scrollback_editor_argv(path) {
-            Ok(argv) => argv,
-            Err(err) => {
-                self.state.config_diagnostic = Some(format!("could not open editor: {err}"));
-                return;
-            }
-        };
-        let (env, _) = self.custom_command_env();
-        // No temp files to clean up: the prompt file outlives the pane.
-        match self.spawn_overlay_argv_command(&argv, None, env, Vec::new()) {
-            Ok((_, new_pane)) => {
-                let terminal_id = new_pane.terminal.id.clone();
-                self.terminal_runtimes
-                    .insert(terminal_id.clone(), new_pane.runtime);
-                self.state
-                    .remove_alias_shadowed_by_new_pane(new_pane.pane_id);
-                self.state.terminals.insert(terminal_id, new_pane.terminal);
-            }
-            Err(err) => {
-                self.state.config_diagnostic = Some(format!("could not open editor: {err}"));
-            }
-        }
-    }
-
     fn spawn_pane_command(
         &mut self,
         command: &str,

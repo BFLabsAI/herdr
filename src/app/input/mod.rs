@@ -36,6 +36,7 @@ fn modified_url_click_modifier_matches_terminal_mouse_reporting() {
     assert_eq!(modified_url_click_modifier(), KeyModifiers::CONTROL);
 }
 
+mod agent_profiles;
 mod clipboard;
 mod copy_mode;
 mod modal;
@@ -98,11 +99,10 @@ impl App {
                 Mode::ReleaseNotes => self.handle_release_notes_key(key_event),
                 Mode::ProductAnnouncement => self.handle_product_announcement_key(key_event),
                 Mode::Prefix | Mode::Navigate | Mode::Copy => unreachable!(),
-                Mode::RenameWorkspace
-                | Mode::RenameTab
-                | Mode::RenamePane
-                | Mode::NewAgentProfile
-                | Mode::RenameAgentProfile => self.handle_rename_key_via_api(key_event),
+                Mode::RenameWorkspace | Mode::RenameTab | Mode::RenamePane => {
+                    self.handle_rename_key_via_api(key_event)
+                }
+                Mode::AgentProfiles => self.handle_agent_editor_key(key_event),
                 Mode::NewLinkedWorktree => self.handle_worktree_create_key(key_event),
                 Mode::OpenExistingWorktree => self.handle_worktree_open_key(key_event),
                 Mode::ConfirmRemoveWorktree => self.handle_worktree_remove_key(key_event),
@@ -149,12 +149,12 @@ impl App {
 
     pub(crate) fn paste_into_active_text_input(&mut self, text: &str) -> bool {
         match self.state.mode {
-            Mode::RenameWorkspace
-            | Mode::RenameTab
-            | Mode::RenamePane
-            | Mode::NewAgentProfile
-            | Mode::RenameAgentProfile => {
+            Mode::RenameWorkspace | Mode::RenameTab | Mode::RenamePane => {
                 insert_rename_input_text(&mut self.state, text);
+                true
+            }
+            Mode::AgentProfiles => {
+                self.state.agent_profile_editor.insert_str(text);
                 true
             }
             Mode::NewLinkedWorktree => {
@@ -387,10 +387,8 @@ impl App {
                     MouseAction::ContextMenu { menu, idx } => {
                         self.apply_context_menu_action_via_api(menu, idx)
                     }
-                    MouseAction::NewAgentProfile => self.open_new_agent_profile_dialog(),
-                    MouseAction::ManageAgentProfiles { x, y } => {
-                        self.open_agent_profile_manager(x, y)
-                    }
+                    MouseAction::OpenAgentProfiles => self.state.open_agent_profile_editor(),
+                    MouseAction::AgentEditor(action) => self.apply_agent_editor_action(action),
                 }
             }
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))

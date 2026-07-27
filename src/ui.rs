@@ -5,6 +5,7 @@ use ratatui::{
     Frame,
 };
 
+mod agent_profiles;
 mod dialogs;
 mod keybind_help;
 mod menus;
@@ -22,6 +23,8 @@ mod tabs;
 mod text;
 mod widgets;
 
+use self::agent_profiles::render_agent_editor_overlay;
+pub(crate) use self::agent_profiles::{agent_editor_layout, prompt_visible_rows};
 use self::dialogs::{
     render_confirm_close_overlay, render_new_linked_worktree_overlay,
     render_open_existing_worktree_overlay, render_remove_worktree_overlay, render_rename_overlay,
@@ -443,11 +446,10 @@ pub fn render_with_runtime_registry(
             render_context_menu(app, frame);
         }
         Mode::Settings => render_settings_overlay(app, frame, frame.area()),
-        Mode::RenameWorkspace
-        | Mode::RenameTab
-        | Mode::RenamePane
-        | Mode::NewAgentProfile
-        | Mode::RenameAgentProfile => render_rename_overlay(app, frame, frame.area()),
+        Mode::AgentProfiles => render_agent_editor_overlay(app, frame, frame.area()),
+        Mode::RenameWorkspace | Mode::RenameTab | Mode::RenamePane => {
+            render_rename_overlay(app, frame, frame.area())
+        }
         Mode::NewLinkedWorktree => render_new_linked_worktree_overlay(app, frame, frame.area()),
         Mode::OpenExistingWorktree => {
             render_open_existing_worktree_overlay(app, frame, frame.area())

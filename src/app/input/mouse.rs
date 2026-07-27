@@ -27,13 +27,10 @@ use super::{
 
 pub(super) enum MouseAction {
     NewWorkspace,
-    /// The trailing sidebar affordance that starts a new persona.
-    NewAgentProfile,
-    /// Right-click on that affordance: manage the configured personas.
-    ManageAgentProfiles {
-        x: u16,
-        y: u16,
-    },
+    /// The sidebar affordance that opens the persona editor.
+    OpenAgentProfiles,
+    /// A click inside the persona editor popup.
+    AgentEditor(super::agent_profiles::AgentEditorAction),
     Settings(SettingsAction),
     FocusWorkspace {
         ws_idx: usize,
@@ -414,6 +411,12 @@ impl AppState {
                     return Some(MouseAction::RenameModal(action));
                 }
 
+                if self.mode == Mode::AgentProfiles {
+                    return self
+                        .agent_editor_action_at(mouse.column, mouse.row)
+                        .map(MouseAction::AgentEditor);
+                }
+
                 if self.mode == Mode::ContextMenu {
                     let item_idx = self.context_menu_item_at(mouse.column, mouse.row);
                     if let Some(menu) = self.context_menu.take() {
@@ -628,7 +631,7 @@ impl AppState {
                     }
 
                     if self.new_agent_row_hit(mouse.column, mouse.row) {
-                        return Some(MouseAction::NewAgentProfile);
+                        return Some(MouseAction::OpenAgentProfiles);
                     }
                 } else if let Some(info) = self.pane_at(mouse.column, mouse.row).cloned() {
                     if self.mode != Mode::Terminal {
@@ -1002,10 +1005,7 @@ impl AppState {
                 self.workspace_press = None;
                 self.tab_press = None;
                 if self.new_agent_row_hit(mouse.column, mouse.row) {
-                    return Some(MouseAction::ManageAgentProfiles {
-                        x: mouse.column,
-                        y: mouse.row,
-                    });
+                    return Some(MouseAction::OpenAgentProfiles);
                 }
                 if self
                     .workspace_list_scrollbar_target_at(mouse.column, mouse.row)
@@ -1201,6 +1201,51 @@ impl AppState {
             delta.saturating_mul(2),
             max_scroll,
         );
+    }
+
+    /// Map a click inside the persona editor popup to an action.
+    pub(super) fn agent_editor_action_at(
+        &self,
+        column: u16,
+        row: u16,
+    ) -> Option<super::agent_profiles::AgentEditorAction> {
+        use super::agent_profiles::AgentEditorAction;
+        use crate::app::agent_profile_editor::AgentEditorFocus;
+
+        let layout = crate::ui::agent_editor_layout(self.screen_rect())?;
+        let hit = |rect: Rect| {
+            column >= rect.x
+                && column < rect.x.saturating_add(rect.width)
+                && row >= rect.y
+                && row < rect.y.saturating_add(rect.height)
+        };
+
+        if hit(layout.save) {
+            return Some(AgentEditorAction::Save);
+        }
+        if hit(layout.delete) {
+            return Some(AgentEditorAction::Delete);
+        }
+        if hit(layout.close) {
+            return Some(AgentEditorAction::Close);
+        }
+        if hit(layout.name) {
+            return Some(AgentEditorAction::Focus(AgentEditorFocus::Name));
+        }
+        if hit(layout.harness) {
+            return Some(AgentEditorAction::CycleHarness);
+        }
+        if hit(layout.prompt) {
+            return Some(AgentEditorAction::Focus(AgentEditorFocus::Prompt));
+        }
+        if hit(layout.list) {
+            // The first list row sits below the section label.
+            let index = row.saturating_sub(layout.list.y + 1) as usize;
+            if index < self.agent_profile_editor.list_len() {
+                return Some(AgentEditorAction::SelectRow(index));
+            }
+        }
+        None
     }
 
     pub(super) fn screen_rect(&self) -> Rect {
