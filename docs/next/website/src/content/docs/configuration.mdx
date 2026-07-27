@@ -118,7 +118,11 @@ Herdr ships built-in harnesses for `claude`, `codex`, `gemini` and `opencode`. D
 
 ### Creating and using personas
 
-The sidebar `AGENTS` section ends with a `+ new agent` row. It asks for the persona name, then which harness runs it, then writes the profile to `config.toml`, creates the prompt file, and opens it in `$EDITOR` in a pane so you can write the system prompt with real paragraphs.
+The sidebar `AGENTS` section ends with a `+ new agent` row. Left-clicking it asks for the persona name, then which harness runs it, then writes the profile to `config.toml`, creates the prompt file, and opens it in `$EDITOR` in a pane so you can write the system prompt with real paragraphs.
+
+Right-clicking the same row lists the configured personas. Choosing one offers `Edit prompt`, `Change harness`, `Rename`, `Duplicate` and `Delete`. Renaming keeps the persona's existing prompt file, and duplicating starts from the original's prompt so a variant only has to change what differs.
+
+Deleting always asks first, and the prompt file is kept unless you pick `Delete agent and prompt file`, so removing a persona never silently destroys prompt text you wrote.
 
 With at least one persona configured, `Split right` and `Split down` in the pane context menu open a follow-up menu listing `Normal shell` plus every persona, and creating a space asks the same question. Choosing `Normal shell` behaves exactly as before. With no personas configured, both flows skip the menu entirely.
 

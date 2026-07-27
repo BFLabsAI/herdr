@@ -1189,6 +1189,131 @@
     },
     "request": {
       "$defs": {
+        "AgentProfileCreateParams": {
+          "properties": {
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "env": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "extra_args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "harness": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "prompt_file": {
+              "description": "Prompt file for the persona. Defaults to a name derived from `name`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "AgentProfileDeleteParams": {
+          "properties": {
+            "delete_prompt_file": {
+              "default": false,
+              "description": "Also delete the persona's prompt file. Off by default so removing a\npersona never destroys prompt text that was written by hand.",
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "AgentProfileUpdateParams": {
+          "description": "Fields left unset are kept as they are, so a caller can change one thing\nwithout restating the whole persona.",
+          "properties": {
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "env": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "extra_args": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "harness": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "Persona to change, matched case-insensitively.",
+              "type": "string"
+            },
+            "new_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prompt_file": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
         "AgentPromptParams": {
           "properties": {
             "target": {
@@ -5010,6 +5135,54 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.profile.create",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentProfileCreateParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.profile.update",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentProfileUpdateParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.profile.delete",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentProfileDeleteParams"
             }
           },
           "required": [
@@ -8953,6 +9126,22 @@
               "required": [
                 "type",
                 "harnesses"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "profile": {
+                  "$ref": "#/schemas/success_response/$defs/AgentProfileInfo"
+                },
+                "type": {
+                  "const": "agent_profile",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "profile"
               ],
               "type": "object"
             },

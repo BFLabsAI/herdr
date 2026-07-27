@@ -660,6 +660,7 @@ impl App {
             agent_profiles: config.agent_profiles.clone(),
             agent_harnesses: crate::agent_profile::merge_harnesses(&config.agent_harnesses),
             pending_agent_profile_name: None,
+            agent_profile_action_target: None,
             pending_workspace_create_request: None,
             pending_workspace_profile: None,
             workspace_profile_chosen: false,
@@ -1776,7 +1777,11 @@ impl App {
             Mode::Copy => {
                 self.handle_copy_mode_key(key);
             }
-            Mode::RenameWorkspace | Mode::RenameTab | Mode::RenamePane | Mode::NewAgentProfile => {
+            Mode::RenameWorkspace
+            | Mode::RenameTab
+            | Mode::RenamePane
+            | Mode::NewAgentProfile
+            | Mode::RenameAgentProfile => {
                 self.handle_rename_key_via_api(key_event);
             }
             Mode::NewLinkedWorktree => {

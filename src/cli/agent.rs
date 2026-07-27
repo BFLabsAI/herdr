@@ -16,6 +16,9 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         "list" => agent_list(&args[1..]),
         "profiles" => agent_profiles(&args[1..]),
         "harnesses" => agent_harnesses(&args[1..]),
+        "profile-create" => agent_profile_create(&args[1..]),
+        "profile-update" => agent_profile_update(&args[1..]),
+        "profile-delete" => agent_profile_delete(&args[1..]),
         "get" => agent_get(&args[1..]),
         "read" => agent_read(&args[1..]),
         "send-keys" => agent_send_keys(&args[1..]),
@@ -409,6 +412,127 @@ fn agent_harnesses(args: &[String]) -> std::io::Result<i32> {
     super::print_response(&super::send_request(&Request {
         id: "cli:agent:harness:list".into(),
         method: Method::AgentHarnessList(EmptyParams::default()),
+    })?)
+}
+
+/// Shared flag parsing for `agent profile-create` and `agent profile-update`.
+struct ProfileFlags {
+    harness: Option<String>,
+    prompt_file: Option<String>,
+    description: Option<String>,
+    cwd: Option<String>,
+    extra_args: Option<Vec<String>>,
+    new_name: Option<String>,
+}
+
+fn parse_profile_flags(args: &[String]) -> Result<ProfileFlags, String> {
+    let mut flags = ProfileFlags {
+        harness: None,
+        prompt_file: None,
+        description: None,
+        cwd: None,
+        extra_args: None,
+        new_name: None,
+    };
+    let mut index = 0;
+    while index < args.len() {
+        let Some(value) = args.get(index + 1) else {
+            return Err(format!("missing value for {}", args[index]));
+        };
+        match args[index].as_str() {
+            "--harness" => flags.harness = Some(value.clone()),
+            "--prompt-file" => flags.prompt_file = Some(value.clone()),
+            "--description" => flags.description = Some(value.clone()),
+            "--cwd" => flags.cwd = Some(value.clone()),
+            "--name" => flags.new_name = Some(value.clone()),
+            "--arg" => flags
+                .extra_args
+                .get_or_insert_with(Vec::new)
+                .push(value.clone()),
+            other => return Err(format!("unknown option: {other}")),
+        }
+        index += 2;
+    }
+    Ok(flags)
+}
+
+fn agent_profile_create(args: &[String]) -> std::io::Result<i32> {
+    let Some(name) = args.first().filter(|name| !name.starts_with("--")) else {
+        eprintln!("usage: herdr agent profile-create <name> --harness NAME [--prompt-file PATH] [--description TEXT] [--cwd PATH] [--arg VALUE]...");
+        return Ok(2);
+    };
+    let flags = match parse_profile_flags(&args[1..]) {
+        Ok(flags) => flags,
+        Err(message) => {
+            eprintln!("{message}");
+            return Ok(2);
+        }
+    };
+
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:profile:create".into(),
+        method: Method::AgentProfileCreate(crate::api::schema::AgentProfileCreateParams {
+            name: name.clone(),
+            harness: flags.harness,
+            prompt_file: flags.prompt_file,
+            description: flags.description,
+            extra_args: flags.extra_args.unwrap_or_default(),
+            cwd: flags.cwd,
+            env: Default::default(),
+        }),
+    })?)
+}
+
+fn agent_profile_update(args: &[String]) -> std::io::Result<i32> {
+    let Some(name) = args.first().filter(|name| !name.starts_with("--")) else {
+        eprintln!("usage: herdr agent profile-update <name> [--name NEW] [--harness NAME] [--prompt-file PATH] [--description TEXT] [--cwd PATH] [--arg VALUE]...");
+        return Ok(2);
+    };
+    let flags = match parse_profile_flags(&args[1..]) {
+        Ok(flags) => flags,
+        Err(message) => {
+            eprintln!("{message}");
+            return Ok(2);
+        }
+    };
+
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:profile:update".into(),
+        method: Method::AgentProfileUpdate(crate::api::schema::AgentProfileUpdateParams {
+            name: name.clone(),
+            new_name: flags.new_name,
+            harness: flags.harness,
+            prompt_file: flags.prompt_file,
+            description: flags.description,
+            extra_args: flags.extra_args,
+            cwd: flags.cwd,
+            env: None,
+        }),
+    })?)
+}
+
+fn agent_profile_delete(args: &[String]) -> std::io::Result<i32> {
+    let Some(name) = args.first().filter(|name| !name.starts_with("--")) else {
+        eprintln!("usage: herdr agent profile-delete <name> [--delete-prompt-file]");
+        return Ok(2);
+    };
+    let mut delete_prompt_file = false;
+    for arg in &args[1..] {
+        match arg.as_str() {
+            "--delete-prompt-file" => delete_prompt_file = true,
+            other => {
+                eprintln!("unknown option: {other}");
+                return Ok(2);
+            }
+        }
+    }
+
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:profile:delete".into(),
+        method: Method::AgentProfileDelete(crate::api::schema::AgentProfileDeleteParams {
+            name: name.clone(),
+            delete_prompt_file,
+        }),
     })?)
 }
 
@@ -817,6 +941,9 @@ fn print_agent_help() {
     eprintln!("  herdr agent list");
     eprintln!("  herdr agent profiles");
     eprintln!("  herdr agent harnesses");
+    eprintln!("  herdr agent profile-create <name> --harness NAME [--prompt-file PATH] [--description TEXT] [--cwd PATH] [--arg VALUE]...");
+    eprintln!("  herdr agent profile-update <name> [--name NEW] [--harness NAME] [--prompt-file PATH] [--description TEXT] [--cwd PATH] [--arg VALUE]...");
+    eprintln!("  herdr agent profile-delete <name> [--delete-prompt-file]");
     eprintln!("  herdr agent get <target>");
     eprintln!("  herdr agent read <target> [--source visible|recent|recent-unwrapped|detection] [--lines N] [--format text|ansi] [--ansi]");
     eprintln!("  herdr agent send-keys <target> <key> [key ...]");

@@ -106,7 +106,7 @@ Raw socket method names use dot notation:
 | Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.graphics.info`, `pane.graphics.set`, `pane.graphics.clear`, `pane.graphics.stream`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.close`, `pane.wait_for_output` |
 | Popup | `popup.close` |
 | Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio` |
-| Agent | `agent.list`, `agent.profile.list`, `agent.harness.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.view.set`, `agent.view.clear` |
+| Agent | `agent.list`, `agent.profile.list`, `agent.harness.list`, `agent.profile.create`, `agent.profile.update`, `agent.profile.delete`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.view.set`, `agent.view.clear` |
 | Events | `events.subscribe`, `events.wait` |
 | Integrations | `integration.install`, `integration.uninstall` |
 | Plugins | `plugin.link`, `plugin.list`, `plugin.unlink`, `plugin.enable`, `plugin.disable`, `plugin.action.list`, `plugin.action.invoke`, `plugin.log.list`, `plugin.pane.open`, `plugin.pane.focus`, `plugin.pane.close` |
@@ -162,6 +162,8 @@ Resolution errors are reported rather than silently opening a shell:
 | `agent_prompt_unreadable` | The persona's prompt file exists but could not be read |
 
 `agent.profile.list` returns the configured personas so a caller can discover what it may launch. Each entry reports `name`, the resolved `command`, and optional `harness`, `prompt_file`, `description` and `cwd`. A persona that cannot currently be launched reports `error` instead of a command, so a caller sees the problem before trying. Environment variables are reported as `env_keys` (names only), because their values may hold credentials.
+
+`agent.profile.create`, `agent.profile.update` and `agent.profile.delete` manage personas and write `config.toml`. Update only applies the fields it is given, so a caller can change one thing without restating the persona; renaming keeps the existing prompt file. Delete keeps the prompt file unless `delete_prompt_file` is set. Create and update reject an empty name (`invalid_agent_profile`), a name already taken (`agent_profile_exists`, matched case-insensitively) and an unregistered harness (`agent_harness_not_found`).
 
 `agent.harness.list` returns the registered harnesses — the built-ins merged with any `[[agent_harnesses]]` overrides — as `name`, `command` template, and `env_keys`.
 

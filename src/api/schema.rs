@@ -129,6 +129,12 @@ pub enum Method {
     AgentProfileList(EmptyParams),
     #[serde(rename = "agent.harness.list")]
     AgentHarnessList(EmptyParams),
+    #[serde(rename = "agent.profile.create")]
+    AgentProfileCreate(AgentProfileCreateParams),
+    #[serde(rename = "agent.profile.update")]
+    AgentProfileUpdate(AgentProfileUpdateParams),
+    #[serde(rename = "agent.profile.delete")]
+    AgentProfileDelete(AgentProfileDeleteParams),
     #[serde(rename = "pane.split")]
     PaneSplit(PaneSplitParams),
     #[serde(rename = "pane.swap")]

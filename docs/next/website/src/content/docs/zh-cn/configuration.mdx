@@ -118,7 +118,11 @@ Herdr 内置了 `claude`、`codex`、`gemini` 和 `opencode` 运行环境。声�
 
 ### 创建与使用角色
 
-侧边栏 `AGENTS` 区块的末尾有一行 `+ new agent`。它会依次询问角色名称和运行的运行环境，然后把配置档写入 `config.toml`、创建提示词文件，并在窗格中用 `$EDITOR` 打开，让你以真正的段落撰写系统提示词。
+侧边栏 `AGENTS` 区块的末尾有一行 `+ new agent`。左键点击会依次询问角色名称和运行的运行环境，然后把配置档写入 `config.toml`、创建提示词文件，并在窗格中用 `$EDITOR` 打开，让你以真正的段落撰写系统提示词。
+
+右键点击同一行会列出已配置的角色。选择其中一个后可执行 `Edit prompt`、`Change harness`、`Rename`、`Duplicate` 和 `Delete`。重命名会保留角色原有的提示词文件；复制则以原提示词为起点，因此变体只需修改差异部分。
+
+删除总会先行确认，除非选择 `Delete agent and prompt file`，否则提示词文件会被保留，删除角色绝不会悄悄销毁你写下的提示词。
 
 配置至少一个角色后，窗格右键菜单中的 `Split right` 和 `Split down` 会打开后续菜单，列出 `Normal shell` 以及每个角色，创建空间时也会询问同样的问题。选择 `Normal shell` 的行为与以往完全一致。若未配置任何角色，这两个流程都会跳过菜单。
 

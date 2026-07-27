@@ -1096,6 +1096,18 @@ impl App {
                     }
                 }
             }
+            Mode::RenameAgentProfile if !new_name.trim().is_empty() => {
+                if let Some(persona) = self.state.agent_profile_action_target.take() {
+                    self.runtime_agent_profile_update(
+                        "tui.agent.profile.rename",
+                        crate::api::schema::AgentProfileUpdateParams {
+                            name: persona,
+                            new_name: Some(new_name),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
             // `new_name` keeps the raw input when it trims to nothing, so guard
             // on the trimmed form rather than treating "   " as a name.
             Mode::NewAgentProfile if !new_name.trim().is_empty() => {
@@ -1132,6 +1144,81 @@ impl App {
         self.state.mode = Mode::ContextMenu;
     }
 
+    /// Open a menu built from runtime values at the given screen position.
+    fn open_dynamic_menu(&mut self, kind: ContextMenuKind, items: Vec<String>, x: u16, y: u16) {
+        if items.is_empty() {
+            return;
+        }
+        self.state.context_menu = Some(ContextMenuState::with_dynamic_items(kind, x, y, items));
+        self.state.mode = Mode::ContextMenu;
+    }
+
+    /// List the configured personas so one can be edited or removed.
+    pub(crate) fn open_agent_profile_manager(&mut self, x: u16, y: u16) {
+        let mut items: Vec<String> = self
+            .state
+            .agent_profiles
+            .iter()
+            .map(split_profile_menu_label)
+            .collect();
+        items.push(NEW_AGENT_MENU_LABEL.to_string());
+        self.open_dynamic_menu(ContextMenuKind::AgentProfileList, items, x, y);
+    }
+
+    /// Actions available on a single persona.
+    fn open_agent_profile_actions(&mut self, persona: String, x: u16, y: u16) {
+        self.state.agent_profile_action_target = Some(persona);
+        self.open_dynamic_menu(
+            ContextMenuKind::AgentProfileActions,
+            AGENT_PROFILE_ACTIONS
+                .iter()
+                .map(|action| action.to_string())
+                .collect(),
+            x,
+            y,
+        );
+    }
+
+    /// Resolve a manager menu label back to the persona it names.
+    fn persona_for_menu_label(&self, label: &str) -> Option<String> {
+        self.state
+            .agent_profiles
+            .iter()
+            .find(|profile| split_profile_menu_label(profile) == label)
+            .map(|profile| profile.name.clone())
+    }
+
+    fn agent_profile_action_target(&self) -> Option<String> {
+        self.state.agent_profile_action_target.clone()
+    }
+
+    /// Copy a persona under a free name so a variant can be tweaked.
+    fn duplicate_agent_profile(&mut self, persona: &str) {
+        let Some(source) = self.state.agent_profile(persona).cloned() else {
+            return;
+        };
+        let mut candidate = format!("{} copy", source.name.trim());
+        let mut suffix = 2;
+        while self.state.agent_profile(&candidate).is_some() {
+            candidate = format!("{} copy {suffix}", source.name.trim());
+            suffix += 1;
+        }
+        self.runtime_agent_profile_create(
+            "tui.agent.profile.duplicate",
+            crate::api::schema::AgentProfileCreateParams {
+                name: candidate,
+                harness: source.harness.clone(),
+                // Point at the same prompt so the copy starts from the original
+                // text; editing it afterwards is the user's call.
+                prompt_file: source.prompt_file.clone(),
+                description: source.description.clone(),
+                extra_args: source.extra_args.clone(),
+                cwd: source.cwd.clone(),
+                env: source.env.clone(),
+            },
+        );
+    }
+
     /// Start creating a persona by asking for its name.
     pub(crate) fn open_new_agent_profile_dialog(&mut self) {
         self.state.creating_new_tab = false;
@@ -1166,25 +1253,33 @@ impl App {
         self.state.mode = Mode::ContextMenu;
     }
 
-    /// Create the persona, write it to config, and open its prompt file so the
+    /// Start renaming an existing persona.
+    pub(crate) fn open_rename_agent_profile_dialog(&mut self, persona: &str) {
+        self.state.creating_new_tab = false;
+        self.state.requested_new_tab_name = None;
+        self.state.pending_workspace_create_cwd = None;
+        self.state.rename_pane_target = None;
+        self.state.agent_profile_action_target = Some(persona.to_string());
+        self.state.name_input = persona.to_string();
+        self.state.name_input_replace_on_type = true;
+        self.state.mode = Mode::RenameAgentProfile;
+    }
+
+    /// Create the persona through the API, then open its prompt file so the
     /// user lands straight in the system prompt.
     pub(crate) fn create_agent_profile(&mut self, persona: String, harness: String) {
-        let profile = crate::config::AgentProfileConfig {
-            name: persona.clone(),
-            harness: Some(harness),
-            prompt_file: Some(crate::agent_profile::default_prompt_file_name(&persona)),
-            ..Default::default()
-        };
-        let mut profiles = self.state.agent_profiles.clone();
-        // Re-creating an existing persona replaces it rather than duplicating.
-        profiles.retain(|existing| !existing.name.trim().eq_ignore_ascii_case(persona.trim()));
-        profiles.push(profile.clone());
-
-        if !self.save_agent_profiles(profiles) {
-            return;
-        }
-        if let Some(path) = self.ensure_agent_prompt_file(&profile) {
-            self.open_editor_pane_for(&path);
+        self.runtime_agent_profile_create(
+            "tui.agent.profile.create",
+            crate::api::schema::AgentProfileCreateParams {
+                name: persona.clone(),
+                harness: Some(harness),
+                ..Default::default()
+            },
+        );
+        if let Some(profile) = self.state.agent_profile(&persona).cloned() {
+            if let Some(path) = self.ensure_agent_prompt_file(&profile) {
+                self.open_editor_pane_for(&path);
+            }
         }
     }
 
@@ -1480,6 +1575,93 @@ impl App {
                     .unwrap_or("tui.workspace.create");
                 self.finish_tui_workspace_create(request_id);
             }
+            (ContextMenuKind::AgentProfileList, Some(label)) => {
+                let (x, y) = (menu.x, menu.y);
+                if label == NEW_AGENT_MENU_LABEL {
+                    self.open_new_agent_profile_dialog();
+                } else if let Some(persona) = self.persona_for_menu_label(label) {
+                    self.open_agent_profile_actions(persona, x, y);
+                } else {
+                    leave_modal(&mut self.state);
+                }
+            }
+            (ContextMenuKind::AgentProfileActions, Some(action)) => {
+                let (x, y) = (menu.x, menu.y);
+                let Some(persona) = self.agent_profile_action_target() else {
+                    leave_modal(&mut self.state);
+                    return;
+                };
+                match action {
+                    "Edit prompt" => {
+                        if let Some(profile) = self.state.agent_profile(&persona).cloned() {
+                            if let Some(path) = self.ensure_agent_prompt_file(&profile) {
+                                self.open_editor_pane_for(&path);
+                            }
+                        }
+                        self.state.agent_profile_action_target = None;
+                        self.state.mode = Mode::Terminal;
+                    }
+                    "Change harness" => {
+                        let items: Vec<String> = self
+                            .state
+                            .agent_harnesses
+                            .iter()
+                            .map(|harness| harness.name.clone())
+                            .collect();
+                        self.open_dynamic_menu(ContextMenuKind::EditAgentHarness, items, x, y);
+                    }
+                    "Rename" => {
+                        self.open_rename_agent_profile_dialog(&persona);
+                    }
+                    "Duplicate" => {
+                        self.duplicate_agent_profile(&persona);
+                        self.state.agent_profile_action_target = None;
+                        self.state.mode = Mode::Terminal;
+                    }
+                    "Delete" => {
+                        self.open_dynamic_menu(
+                            ContextMenuKind::ConfirmDeleteAgentProfile,
+                            vec![
+                                AGENT_PROFILE_DELETE_KEEP.to_string(),
+                                AGENT_PROFILE_DELETE_ALL.to_string(),
+                                AGENT_PROFILE_DELETE_CANCEL.to_string(),
+                            ],
+                            x,
+                            y,
+                        );
+                    }
+                    _ => leave_modal(&mut self.state),
+                }
+            }
+            (ContextMenuKind::EditAgentHarness, Some(harness)) => {
+                if let Some(persona) = self.agent_profile_action_target() {
+                    self.runtime_agent_profile_update(
+                        "tui.agent.profile.set_harness",
+                        crate::api::schema::AgentProfileUpdateParams {
+                            name: persona,
+                            harness: Some(harness.to_string()),
+                            ..Default::default()
+                        },
+                    );
+                }
+                self.state.agent_profile_action_target = None;
+                self.state.mode = Mode::Terminal;
+            }
+            (ContextMenuKind::ConfirmDeleteAgentProfile, Some(choice)) => {
+                if let Some(persona) = self.agent_profile_action_target() {
+                    if choice != AGENT_PROFILE_DELETE_CANCEL {
+                        self.runtime_agent_profile_delete(
+                            "tui.agent.profile.delete",
+                            crate::api::schema::AgentProfileDeleteParams {
+                                name: persona,
+                                delete_prompt_file: choice == AGENT_PROFILE_DELETE_ALL,
+                            },
+                        );
+                    }
+                }
+                self.state.agent_profile_action_target = None;
+                self.state.mode = Mode::Terminal;
+            }
             (ContextMenuKind::NewAgentHarness, Some(harness)) => {
                 let harness = harness.to_string();
                 if let Some(persona) = self.state.pending_agent_profile_name.take() {
@@ -1540,6 +1722,22 @@ impl App {
         }
     }
 }
+
+/// Entry in the persona manager that starts a brand new persona.
+pub(crate) const NEW_AGENT_MENU_LABEL: &str = "+ new agent";
+/// Actions offered for a single persona.
+pub(crate) const AGENT_PROFILE_ACTIONS: &[&str] = &[
+    "Edit prompt",
+    "Change harness",
+    "Rename",
+    "Duplicate",
+    "Delete",
+];
+/// Delete choices. The prompt file is kept unless the user asks otherwise, so a
+/// delete never silently destroys written prompt text.
+pub(crate) const AGENT_PROFILE_DELETE_KEEP: &str = "Delete agent, keep prompt file";
+pub(crate) const AGENT_PROFILE_DELETE_ALL: &str = "Delete agent and prompt file";
+pub(crate) const AGENT_PROFILE_DELETE_CANCEL: &str = "Cancel";
 
 /// Menu label for a profile: its name, plus the description when one is set.
 pub(crate) fn split_profile_menu_label(profile: &crate::config::AgentProfileConfig) -> String {
@@ -2533,6 +2731,188 @@ mod tests {
             "the new space should run the persona command"
         );
         assert!(!app.state.workspace_profile_chosen, "choice is consumed");
+    }
+
+    /// Persona management writes config, so these tests use a scratch path.
+    fn app_with_scratch_config(label: &str, personas: &[&str]) -> (App, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("herdr-manager-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, dir.join("config.toml"));
+        let mut app = app_with_test_workspaces(&["main"]);
+        app.state.agent_profiles = personas
+            .iter()
+            .map(|name| {
+                let mut profile = test_profile(name, None);
+                profile.harness = Some("claude".into());
+                profile.prompt_file = Some(format!("{name}.md"));
+                profile
+            })
+            .collect();
+        (app, dir)
+    }
+
+    fn cleanup_scratch(dir: std::path::PathBuf) {
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn manager_lists_personas_plus_a_new_agent_entry() {
+        let mut app = app_with_test_workspaces(&["main"]);
+        app.state.agent_profiles = vec![
+            test_profile("orquestrador", Some("Coordena")),
+            test_profile("revisor", None),
+        ];
+
+        app.open_agent_profile_manager(3, 4);
+
+        let menu = app.state.context_menu.as_ref().expect("manager menu");
+        assert!(matches!(menu.kind, ContextMenuKind::AgentProfileList));
+        assert_eq!(
+            menu.items(),
+            vec!["orquestrador - Coordena", "revisor", "+ new agent"]
+        );
+    }
+
+    #[test]
+    fn choosing_a_persona_opens_its_actions() {
+        let mut app = app_with_test_workspaces(&["main"]);
+        app.state.agent_profiles = vec![test_profile("orquestrador", None)];
+        app.open_agent_profile_manager(3, 4);
+
+        let menu = app.state.context_menu.take().expect("manager menu");
+        let idx = menu_item_index(&menu, "orquestrador");
+        app.apply_context_menu_action_via_api(menu, idx);
+
+        let actions = app.state.context_menu.as_ref().expect("actions menu");
+        assert!(matches!(actions.kind, ContextMenuKind::AgentProfileActions));
+        assert_eq!(
+            actions.items(),
+            vec![
+                "Edit prompt",
+                "Change harness",
+                "Rename",
+                "Duplicate",
+                "Delete"
+            ]
+        );
+        assert_eq!(
+            app.state.agent_profile_action_target.as_deref(),
+            Some("orquestrador")
+        );
+    }
+
+    #[tokio::test]
+    async fn changing_the_harness_updates_the_persona() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let (mut app, dir) = app_with_scratch_config("harness", &["orquestrador"]);
+        app.state.agent_profile_action_target = Some("orquestrador".into());
+
+        app.open_dynamic_menu(
+            ContextMenuKind::EditAgentHarness,
+            vec!["codex".to_string()],
+            0,
+            0,
+        );
+        let menu = app.state.context_menu.take().expect("harness menu");
+        app.apply_context_menu_action_via_api(menu, 0);
+
+        assert_eq!(
+            app.state
+                .agent_profile("orquestrador")
+                .and_then(|p| p.harness.clone()),
+            Some("codex".into())
+        );
+        cleanup_scratch(dir);
+    }
+
+    #[tokio::test]
+    async fn renaming_a_persona_keeps_its_prompt_file() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let (mut app, dir) = app_with_scratch_config("rename", &["orquestrador"]);
+
+        app.open_rename_agent_profile_dialog("orquestrador");
+        assert_eq!(app.state.mode, Mode::RenameAgentProfile);
+        app.state.name_input = "lider".into();
+        app.save_rename_modal_via_api();
+
+        let renamed = app.state.agent_profile("lider").expect("renamed persona");
+        assert_eq!(renamed.prompt_file.as_deref(), Some("orquestrador.md"));
+        assert!(app.state.agent_profile("orquestrador").is_none());
+        cleanup_scratch(dir);
+    }
+
+    #[tokio::test]
+    async fn duplicating_a_persona_picks_a_free_name() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let (mut app, dir) = app_with_scratch_config("duplicate", &["orquestrador"]);
+        app.state.agent_profile_action_target = Some("orquestrador".into());
+        app.open_agent_profile_actions("orquestrador".into(), 0, 0);
+
+        let menu = app.state.context_menu.take().expect("actions menu");
+        let idx = menu_item_index(&menu, "Duplicate");
+        app.apply_context_menu_action_via_api(menu, idx);
+
+        assert!(app.state.agent_profile("orquestrador copy").is_some());
+        assert_eq!(app.state.agent_profiles.len(), 2);
+        cleanup_scratch(dir);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_persona_defaults_to_keeping_the_prompt_file() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let (mut app, dir) = app_with_scratch_config("delete", &["orquestrador"]);
+        let profile = app.state.agent_profile("orquestrador").cloned().unwrap();
+        let prompt_path = app.ensure_agent_prompt_file(&profile).expect("prompt file");
+        app.state.agent_profile_action_target = Some("orquestrador".into());
+
+        app.open_dynamic_menu(
+            ContextMenuKind::ConfirmDeleteAgentProfile,
+            vec![
+                AGENT_PROFILE_DELETE_KEEP.to_string(),
+                AGENT_PROFILE_DELETE_ALL.to_string(),
+                AGENT_PROFILE_DELETE_CANCEL.to_string(),
+            ],
+            0,
+            0,
+        );
+        let menu = app.state.context_menu.take().expect("confirm menu");
+        let idx = menu_item_index(&menu, AGENT_PROFILE_DELETE_KEEP);
+        app.apply_context_menu_action_via_api(menu, idx);
+
+        assert!(app.state.agent_profiles.is_empty());
+        assert!(
+            prompt_path.exists(),
+            "the default delete must not destroy written prompt text"
+        );
+        let _ = std::fs::remove_file(&prompt_path);
+        cleanup_scratch(dir);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_delete_keeps_the_persona() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let (mut app, dir) = app_with_scratch_config("delete-cancel", &["orquestrador"]);
+        app.state.agent_profile_action_target = Some("orquestrador".into());
+
+        app.open_dynamic_menu(
+            ContextMenuKind::ConfirmDeleteAgentProfile,
+            vec![
+                AGENT_PROFILE_DELETE_KEEP.to_string(),
+                AGENT_PROFILE_DELETE_ALL.to_string(),
+                AGENT_PROFILE_DELETE_CANCEL.to_string(),
+            ],
+            0,
+            0,
+        );
+        let menu = app.state.context_menu.take().expect("confirm menu");
+        let idx = menu_item_index(&menu, AGENT_PROFILE_DELETE_CANCEL);
+        app.apply_context_menu_action_via_api(menu, idx);
+
+        assert!(app.state.agent_profile("orquestrador").is_some());
+        cleanup_scratch(dir);
     }
 
     #[test]

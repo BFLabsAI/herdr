@@ -113,6 +113,9 @@ pub enum ResponseResult {
     AgentHarnessList {
         harnesses: Vec<AgentHarnessInfo>,
     },
+    AgentProfile {
+        profile: AgentProfileInfo,
+    },
     AgentView {
         active: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -2018,6 +2018,206 @@ mod tests {
         }
     }
 
+    /// CRUD writes to config.toml, so these tests point the config path at a
+    /// scratch file and clean up after themselves.
+    fn app_with_scratch_config(label: &str) -> (App, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("herdr-profile-crud-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.toml");
+        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &config);
+        (app_for_split(), dir)
+    }
+
+    fn profile_names(app: &App) -> Vec<String> {
+        app.state
+            .agent_profiles
+            .iter()
+            .map(|profile| profile.name.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn api_agent_profile_create_update_and_delete_round_trip() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let (mut app, dir) = app_with_scratch_config("round-trip");
+
+        let created = app.handle_agent_profile_create(
+            "req".into(),
+            crate::api::schema::AgentProfileCreateParams {
+                name: "orquestrador".into(),
+                harness: Some("claude".into()),
+                description: Some("Coordena".into()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !created.contains("\"error\""),
+            "create should succeed: {created}"
+        );
+        assert_eq!(profile_names(&app), vec!["orquestrador"]);
+
+        let updated = app.handle_agent_profile_update(
+            "req".into(),
+            crate::api::schema::AgentProfileUpdateParams {
+                name: "orquestrador".into(),
+                new_name: Some("lider".into()),
+                harness: Some("codex".into()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !updated.contains("\"error\""),
+            "update should succeed: {updated}"
+        );
+        assert_eq!(profile_names(&app), vec!["lider"]);
+        assert_eq!(
+            app.state
+                .agent_profile("lider")
+                .and_then(|p| p.harness.clone()),
+            Some("codex".into())
+        );
+
+        let deleted = app.handle_agent_profile_delete(
+            "req".into(),
+            crate::api::schema::AgentProfileDeleteParams {
+                name: "lider".into(),
+                delete_prompt_file: false,
+            },
+        );
+        assert!(
+            !deleted.contains("\"error\""),
+            "delete should succeed: {deleted}"
+        );
+        assert!(app.state.agent_profiles.is_empty());
+
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn api_agent_profile_create_rejects_duplicate_and_unknown_harness() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let (mut app, dir) = app_with_scratch_config("validation");
+
+        app.handle_agent_profile_create(
+            "req".into(),
+            crate::api::schema::AgentProfileCreateParams {
+                name: "orquestrador".into(),
+                harness: Some("claude".into()),
+                ..Default::default()
+            },
+        );
+
+        // Case-insensitive duplicate.
+        let dup = app.handle_agent_profile_create(
+            "req".into(),
+            crate::api::schema::AgentProfileCreateParams {
+                name: "ORQUESTRADOR".into(),
+                harness: Some("claude".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(metadata_error_code(&dup), "agent_profile_exists");
+
+        let bad_harness = app.handle_agent_profile_create(
+            "req".into(),
+            crate::api::schema::AgentProfileCreateParams {
+                name: "outro".into(),
+                harness: Some("nao-existe".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(metadata_error_code(&bad_harness), "agent_harness_not_found");
+
+        let empty = app.handle_agent_profile_create(
+            "req".into(),
+            crate::api::schema::AgentProfileCreateParams {
+                name: "   ".into(),
+                harness: Some("claude".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(metadata_error_code(&empty), "invalid_agent_profile");
+        assert_eq!(profile_names(&app), vec!["orquestrador"]);
+
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn api_agent_profile_update_allows_keeping_its_own_name() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let (mut app, dir) = app_with_scratch_config("self-rename");
+
+        app.handle_agent_profile_create(
+            "req".into(),
+            crate::api::schema::AgentProfileCreateParams {
+                name: "orquestrador".into(),
+                harness: Some("claude".into()),
+                ..Default::default()
+            },
+        );
+
+        // Renaming to its own name must not trip the duplicate check.
+        let same = app.handle_agent_profile_update(
+            "req".into(),
+            crate::api::schema::AgentProfileUpdateParams {
+                name: "orquestrador".into(),
+                new_name: Some("orquestrador".into()),
+                description: Some("nova descricao".into()),
+                ..Default::default()
+            },
+        );
+        assert!(!same.contains("\"error\""), "update should succeed: {same}");
+        assert_eq!(
+            app.state
+                .agent_profile("orquestrador")
+                .and_then(|p| p.description.clone()),
+            Some("nova descricao".into())
+        );
+
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn api_agent_profile_delete_keeps_the_prompt_file_by_default() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let (mut app, dir) = app_with_scratch_config("prompt-keep");
+
+        app.handle_agent_profile_create(
+            "req".into(),
+            crate::api::schema::AgentProfileCreateParams {
+                name: "orquestrador".into(),
+                harness: Some("claude".into()),
+                ..Default::default()
+            },
+        );
+        let prompt_path = crate::agent_profile::prompt_file_path(
+            app.state.agent_profile("orquestrador").expect("persona"),
+        )
+        .expect("prompt path");
+        assert!(prompt_path.exists(), "creating a persona seeds its prompt");
+
+        app.handle_agent_profile_delete(
+            "req".into(),
+            crate::api::schema::AgentProfileDeleteParams {
+                name: "orquestrador".into(),
+                delete_prompt_file: false,
+            },
+        );
+
+        assert!(
+            prompt_path.exists(),
+            "deleting a persona must not destroy written prompt text by default"
+        );
+        let _ = std::fs::remove_file(&prompt_path);
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn api_pane_split_rejects_unknown_profile() {
         let mut app = app_for_split();

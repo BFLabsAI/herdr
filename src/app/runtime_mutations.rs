@@ -141,6 +141,30 @@ impl App {
         self.dispatch_runtime_mutation(id, Method::PaneZoom(params))
     }
 
+    pub(crate) fn runtime_agent_profile_create(
+        &mut self,
+        id: &'static str,
+        params: crate::api::schema::AgentProfileCreateParams,
+    ) -> String {
+        self.dispatch_runtime_mutation(id, Method::AgentProfileCreate(params))
+    }
+
+    pub(crate) fn runtime_agent_profile_update(
+        &mut self,
+        id: &'static str,
+        params: crate::api::schema::AgentProfileUpdateParams,
+    ) -> String {
+        self.dispatch_runtime_mutation(id, Method::AgentProfileUpdate(params))
+    }
+
+    pub(crate) fn runtime_agent_profile_delete(
+        &mut self,
+        id: &'static str,
+        params: crate::api::schema::AgentProfileDeleteParams,
+    ) -> String {
+        self.dispatch_runtime_mutation(id, Method::AgentProfileDelete(params))
+    }
+
     pub(crate) fn runtime_layout_set_split_ratio(
         &mut self,
         id: &'static str,

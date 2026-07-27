@@ -52,6 +52,224 @@ impl App {
         encode_success(id, ResponseResult::AgentProfileList { profiles })
     }
 
+    /// Check a persona's name and harness before writing it to config, so
+    /// problems surface at edit time instead of at launch time.
+    fn validate_agent_profile(
+        &self,
+        name: &str,
+        harness: Option<&str>,
+        replacing: Option<&str>,
+    ) -> Result<(), (String, String)> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err((
+                "invalid_agent_profile".into(),
+                "profile name must not be empty".into(),
+            ));
+        }
+        let clashes = self.state.agent_profiles.iter().any(|existing| {
+            let same_name = existing.name.trim().eq_ignore_ascii_case(trimmed);
+            let is_target = replacing
+                .is_some_and(|target| existing.name.trim().eq_ignore_ascii_case(target.trim()));
+            same_name && !is_target
+        });
+        if clashes {
+            return Err((
+                "agent_profile_exists".into(),
+                format!("a profile named {trimmed:?} already exists"),
+            ));
+        }
+        if let Some(harness) = harness.map(str::trim).filter(|value| !value.is_empty()) {
+            if crate::agent_profile::find_harness(&self.state.agent_harnesses, harness).is_none() {
+                return Err((
+                    "agent_harness_not_found".into(),
+                    format!("no agent harness named {harness:?}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn agent_profile_response(&mut self, id: String, name: &str) -> String {
+        let Some(profile) = self.state.agent_profile(name).cloned() else {
+            return encode_error(
+                id,
+                "agent_profile_not_found",
+                format!("no agent profile named {name:?}"),
+            );
+        };
+        let mut env_keys: Vec<String> = profile.env.keys().cloned().collect();
+        env_keys.sort();
+        let (command, error) =
+            match crate::agent_profile::resolve(&profile, &self.state.agent_harnesses) {
+                Ok(resolved) => (resolved.argv, None),
+                Err(err) => (Vec::new(), Some(err.to_string())),
+            };
+        encode_success(
+            id,
+            ResponseResult::AgentProfile {
+                profile: crate::api::schema::AgentProfileInfo {
+                    name: profile.name.clone(),
+                    harness: profile.harness.clone(),
+                    command,
+                    prompt_file: crate::agent_profile::prompt_file_path(&profile)
+                        .map(|path| path.to_string_lossy().into_owned()),
+                    error,
+                    description: profile.description.clone(),
+                    cwd: profile.cwd.clone(),
+                    env_keys,
+                },
+            },
+        )
+    }
+
+    pub(super) fn handle_agent_profile_create(
+        &mut self,
+        id: String,
+        params: crate::api::schema::AgentProfileCreateParams,
+    ) -> String {
+        if let Err((code, message)) =
+            self.validate_agent_profile(&params.name, params.harness.as_deref(), None)
+        {
+            return encode_error(id, &code, message);
+        }
+
+        let name = params.name.trim().to_string();
+        let profile = crate::config::AgentProfileConfig {
+            name: name.clone(),
+            harness: params.harness,
+            prompt_file: Some(
+                params
+                    .prompt_file
+                    .unwrap_or_else(|| crate::agent_profile::default_prompt_file_name(&name)),
+            ),
+            extra_args: params.extra_args,
+            command: Vec::new(),
+            description: params.description,
+            env: params.env,
+            cwd: params.cwd,
+        };
+
+        let mut profiles = self.state.agent_profiles.clone();
+        profiles.push(profile.clone());
+        if !self.save_agent_profiles(profiles) {
+            return encode_error(
+                id,
+                "agent_profile_save_failed",
+                "could not save agent profile",
+            );
+        }
+        self.ensure_agent_prompt_file(&profile);
+        self.agent_profile_response(id, &name)
+    }
+
+    pub(super) fn handle_agent_profile_update(
+        &mut self,
+        id: String,
+        params: crate::api::schema::AgentProfileUpdateParams,
+    ) -> String {
+        let Some(mut profile) = self.state.agent_profile(&params.name).cloned() else {
+            return encode_error(
+                id,
+                "agent_profile_not_found",
+                format!("no agent profile named {:?}", params.name),
+            );
+        };
+        let new_name = params
+            .new_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(profile.name.as_str())
+            .to_string();
+        let harness = params.harness.clone().or_else(|| profile.harness.clone());
+        if let Err((code, message)) =
+            self.validate_agent_profile(&new_name, harness.as_deref(), Some(&profile.name))
+        {
+            return encode_error(id, &code, message);
+        }
+
+        // Renaming keeps the existing prompt file so written text follows the
+        // persona rather than being stranded under the old name.
+        profile.name = new_name.clone();
+        profile.harness = harness;
+        if let Some(prompt_file) = params.prompt_file {
+            profile.prompt_file = Some(prompt_file);
+        }
+        if let Some(description) = params.description {
+            profile.description = Some(description).filter(|value| !value.trim().is_empty());
+        }
+        if let Some(extra_args) = params.extra_args {
+            profile.extra_args = extra_args;
+        }
+        if let Some(cwd) = params.cwd {
+            profile.cwd = Some(cwd).filter(|value| !value.trim().is_empty());
+        }
+        if let Some(env) = params.env {
+            profile.env = env;
+        }
+
+        let mut profiles = self.state.agent_profiles.clone();
+        let Some(slot) = profiles.iter_mut().find(|existing| {
+            existing
+                .name
+                .trim()
+                .eq_ignore_ascii_case(params.name.trim())
+        }) else {
+            return encode_error(
+                id,
+                "agent_profile_not_found",
+                format!("no agent profile named {:?}", params.name),
+            );
+        };
+        *slot = profile.clone();
+        if !self.save_agent_profiles(profiles) {
+            return encode_error(
+                id,
+                "agent_profile_save_failed",
+                "could not save agent profile",
+            );
+        }
+        self.ensure_agent_prompt_file(&profile);
+        self.agent_profile_response(id, &new_name)
+    }
+
+    pub(super) fn handle_agent_profile_delete(
+        &mut self,
+        id: String,
+        params: crate::api::schema::AgentProfileDeleteParams,
+    ) -> String {
+        let Some(profile) = self.state.agent_profile(&params.name).cloned() else {
+            return encode_error(
+                id,
+                "agent_profile_not_found",
+                format!("no agent profile named {:?}", params.name),
+            );
+        };
+
+        let mut profiles = self.state.agent_profiles.clone();
+        profiles.retain(|existing| {
+            !existing
+                .name
+                .trim()
+                .eq_ignore_ascii_case(profile.name.trim())
+        });
+        if !self.save_agent_profiles(profiles) {
+            return encode_error(
+                id,
+                "agent_profile_save_failed",
+                "could not save agent profile",
+            );
+        }
+        if params.delete_prompt_file {
+            if let Some(path) = crate::agent_profile::prompt_file_path(&profile) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+
+        encode_success(id, ResponseResult::Ok {})
+    }
+
     pub(super) fn handle_agent_harness_list(&mut self, id: String) -> String {
         // Harness env values can hold credentials, so only names are reported.
         let harnesses = self

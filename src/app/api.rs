@@ -1022,6 +1022,15 @@ impl App {
             Method::AgentList(_) => return self.handle_agent_list(request.id),
             Method::AgentProfileList(_) => return self.handle_agent_profile_list(request.id),
             Method::AgentHarnessList(_) => return self.handle_agent_harness_list(request.id),
+            Method::AgentProfileCreate(params) => {
+                return self.handle_agent_profile_create(request.id, params)
+            }
+            Method::AgentProfileUpdate(params) => {
+                return self.handle_agent_profile_update(request.id, params)
+            }
+            Method::AgentProfileDelete(params) => {
+                return self.handle_agent_profile_delete(request.id, params)
+            }
             Method::AgentGet(target) => return self.handle_agent_get(request.id, target),
             Method::AgentFocus(target) => return self.handle_agent_focus(request.id, target),
             Method::AgentRename(params) => return self.handle_agent_rename(request.id, params),

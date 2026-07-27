@@ -803,6 +803,8 @@ pub enum Mode {
     RenamePane,
     /// Naming a new persona before picking its harness.
     NewAgentProfile,
+    /// Renaming an existing persona.
+    RenameAgentProfile,
     NewLinkedWorktree,
     OpenExistingWorktree,
     ConfirmRemoveWorktree,
@@ -1221,6 +1223,14 @@ pub enum ContextMenuKind {
     /// Harness picker shown while creating a persona. Its entries are the
     /// registered harness names, so they live in `dynamic_items`.
     NewAgentHarness,
+    /// Harness picker shown while editing an existing persona.
+    EditAgentHarness,
+    /// List of configured personas, for managing them.
+    AgentProfileList,
+    /// Actions available on the persona held in `agent_profile_action_target`.
+    AgentProfileActions,
+    /// Delete confirmation that also decides the prompt file's fate.
+    ConfirmDeleteAgentProfile,
     /// Persona picker shown while creating a space, offering a plain shell or
     /// one of the configured personas.
     NewWorkspaceProfile,
@@ -1265,6 +1275,10 @@ impl ContextMenuState {
         match self.kind {
             ContextMenuKind::PaneSplitProfile { .. }
             | ContextMenuKind::NewAgentHarness
+            | ContextMenuKind::EditAgentHarness
+            | ContextMenuKind::AgentProfileList
+            | ContextMenuKind::AgentProfileActions
+            | ContextMenuKind::ConfirmDeleteAgentProfile
             | ContextMenuKind::NewWorkspaceProfile => {
                 self.dynamic_items.iter().map(String::as_str).collect()
             }
@@ -1276,6 +1290,10 @@ impl ContextMenuState {
         match self.kind {
             ContextMenuKind::PaneSplitProfile { .. }
             | ContextMenuKind::NewAgentHarness
+            | ContextMenuKind::EditAgentHarness
+            | ContextMenuKind::AgentProfileList
+            | ContextMenuKind::AgentProfileActions
+            | ContextMenuKind::ConfirmDeleteAgentProfile
             | ContextMenuKind::NewWorkspaceProfile => &[],
             ContextMenuKind::Workspace { .. } => &["Rename", "Close"],
             ContextMenuKind::GitWorkspace {
@@ -1500,6 +1518,8 @@ pub struct AppState {
     pub name_input_replace_on_type: bool,
     /// Persona being created, held between the name prompt and harness choice.
     pub pending_agent_profile_name: Option<String>,
+    /// Persona the manager menus are acting on.
+    pub agent_profile_action_target: Option<String>,
     /// Request id carried across the space persona menu.
     pub pending_workspace_create_request: Option<&'static str>,
     /// Persona chosen for the space being created, if any.
@@ -1906,6 +1926,7 @@ impl AppState {
             name_input: String::new(),
             name_input_replace_on_type: false,
             pending_agent_profile_name: None,
+            agent_profile_action_target: None,
             pending_workspace_create_request: None,
             pending_workspace_profile: None,
             workspace_profile_chosen: false,
@@ -2386,7 +2407,12 @@ impl AppState {
                     );
                 }
                 // Carries no session identity, so there is nothing to validate.
-                ContextMenuKind::NewAgentHarness | ContextMenuKind::NewWorkspaceProfile => {}
+                ContextMenuKind::NewAgentHarness
+                | ContextMenuKind::EditAgentHarness
+                | ContextMenuKind::AgentProfileList
+                | ContextMenuKind::AgentProfileActions
+                | ContextMenuKind::ConfirmDeleteAgentProfile
+                | ContextMenuKind::NewWorkspaceProfile => {}
             }
         }
     }

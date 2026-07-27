@@ -292,6 +292,9 @@ For the pane-versus-agent model and complete orchestration examples, see [Agent 
 herdr agent list
 herdr agent profiles
 herdr agent harnesses
+herdr agent profile-create <name> --harness NAME [--prompt-file PATH] [--description TEXT] [--cwd PATH] [--arg VALUE]...
+herdr agent profile-update <name> [--name NEW] [--harness NAME] [--prompt-file PATH] [--description TEXT] [--cwd PATH] [--arg VALUE]...
+herdr agent profile-delete <name> [--delete-prompt-file]
 herdr agent get <target>
 herdr agent read <target> [--source visible|recent|recent-unwrapped|detection] [--lines N] [--format text|ansi] [--ansi]
 herdr agent send-keys <target> <key> [key ...]

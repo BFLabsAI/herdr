@@ -29,6 +29,11 @@ pub(super) enum MouseAction {
     NewWorkspace,
     /// The trailing sidebar affordance that starts a new persona.
     NewAgentProfile,
+    /// Right-click on that affordance: manage the configured personas.
+    ManageAgentProfiles {
+        x: u16,
+        y: u16,
+    },
     Settings(SettingsAction),
     FocusWorkspace {
         ws_idx: usize,
@@ -996,6 +1001,12 @@ impl AppState {
             MouseEventKind::Down(MouseButton::Right) if in_sidebar && !self.sidebar_collapsed => {
                 self.workspace_press = None;
                 self.tab_press = None;
+                if self.new_agent_row_hit(mouse.column, mouse.row) {
+                    return Some(MouseAction::ManageAgentProfiles {
+                        x: mouse.column,
+                        y: mouse.row,
+                    });
+                }
                 if self
                     .workspace_list_scrollbar_target_at(mouse.column, mouse.row)
                     .is_some()
