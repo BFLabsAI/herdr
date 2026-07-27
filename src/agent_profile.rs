@@ -175,6 +175,33 @@ pub fn find_harness<'a>(
         .find(|harness| harness.name.trim().eq_ignore_ascii_case(wanted))
 }
 
+/// Prompt text actually sent to the agent: an identity line built from the
+/// persona name, followed by the user's prompt.
+///
+/// Without this the CLI has no reason to adopt the persona — a user who writes
+/// a prompt describing what the agent should do (rather than declaring "you are
+/// X") gets an agent that still answers as the CLI itself and treats the prompt
+/// as a task. The persona already has a name; using it is what makes naming it
+/// mean something. The wording deliberately leaves the CLI's own identity
+/// intact underneath, so the agent stays honest about what it is running on.
+pub fn compose_prompt(profile_name: &str, prompt: &str) -> String {
+    let name = profile_name.trim();
+    let prompt = prompt.trim();
+    if name.is_empty() {
+        return prompt.to_string();
+    }
+    let identity = format!(
+        "You are running as \"{name}\", a configured agent persona. Adopt that \
+         identity: introduce yourself as {name} and stay in that role. Your \
+         underlying tools and capabilities are unchanged."
+    );
+    if prompt.is_empty() {
+        identity
+    } else {
+        format!("{identity}\n\n{prompt}")
+    }
+}
+
 fn expand_placeholders(value: &str, prompt: &str, prompt_path: &str) -> String {
     value
         .replace(HARNESS_PROMPT_PLACEHOLDER, prompt)
@@ -192,6 +219,28 @@ fn read_prompt(path: &Path) -> Result<String, ResolveError> {
             message: err.to_string(),
         }),
     }
+}
+
+/// Write the composed prompt beside the user's prompt file, for harnesses that
+/// take a path instead of the text. Regenerated on every resolve, so editing
+/// the persona's own file is still the way to change the prompt.
+fn write_composed_prompt(prompt_path: &Path, composed: &str) -> Result<PathBuf, ResolveError> {
+    let stem = prompt_path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "persona".to_string());
+    let generated = prompt_path.with_file_name(format!(".{stem}.resolved.md"));
+    if let Some(parent) = generated.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| ResolveError::PromptUnreadable {
+            path: generated.clone(),
+            message: err.to_string(),
+        })?;
+    }
+    std::fs::write(&generated, composed).map_err(|err| ResolveError::PromptUnreadable {
+        path: generated.clone(),
+        message: err.to_string(),
+    })?;
+    Ok(generated)
 }
 
 /// Turn a profile into a command, reading its prompt file when one is set.
@@ -225,11 +274,25 @@ pub fn resolve(
     };
 
     let prompt_path = prompt_file_path(profile);
-    let prompt = match prompt_path.as_deref() {
+    let written = match prompt_path.as_deref() {
         Some(path) => read_prompt(path)?,
         None => String::new(),
     };
-    let prompt_path_str = prompt_path
+    // The persona's name is part of the prompt, not just a config label.
+    let prompt = compose_prompt(&profile.name, &written);
+    // Harnesses that take a file get the composed prompt too, otherwise the
+    // persona identity would depend on which CLI happens to be selected. The
+    // user's own file stays the source of truth; this one is regenerated.
+    let uses_prompt_file = harness
+        .command
+        .iter()
+        .chain(harness.env.values())
+        .any(|value| value.contains(HARNESS_PROMPT_FILE_PLACEHOLDER));
+    let effective_prompt_path = match (&prompt_path, uses_prompt_file) {
+        (Some(path), true) => Some(write_composed_prompt(path, &prompt)?),
+        (path, _) => path.clone(),
+    };
+    let prompt_path_str = effective_prompt_path
         .as_deref()
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default();
@@ -348,14 +411,8 @@ mod tests {
 
         let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
 
-        assert_eq!(
-            resolved.argv,
-            vec![
-                "claude".to_string(),
-                "--append-system-prompt".to_string(),
-                "You coordinate other agents.".to_string(),
-            ]
-        );
+        assert_eq!(resolved.argv[1], "--append-system-prompt");
+        assert!(resolved.argv[2].ends_with("You coordinate other agents."));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -368,14 +425,10 @@ mod tests {
 
         let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
 
-        assert_eq!(
-            resolved.argv,
-            vec![
-                "codex".to_string(),
-                "--config".to_string(),
-                format!("instructions={}", prompt_path.display()),
-            ]
-        );
+        // The path is the generated composed file, not the user's own.
+        assert_eq!(resolved.argv[0], "codex");
+        assert!(resolved.argv[2].starts_with("instructions="));
+        assert!(resolved.argv[2].ends_with(".resolved.md"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -387,8 +440,10 @@ mod tests {
 
         let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
 
-        // The empty prompt argument is dropped rather than passed as "".
-        assert_eq!(resolved.argv, vec!["claude", "--append-system-prompt"]);
+        // A persona with no prompt written yet still carries its identity.
+        assert_eq!(resolved.argv[0], "claude");
+        assert_eq!(resolved.argv[1], "--append-system-prompt");
+        assert!(resolved.argv[2].contains("introduce yourself as fresh"));
     }
 
     #[test]
@@ -399,10 +454,10 @@ mod tests {
 
         let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
 
-        assert_eq!(
-            resolved.argv,
-            vec!["claude", "--append-system-prompt", "--model", "opus"]
-        );
+        // extra_args land after the expanded template.
+        assert_eq!(resolved.argv[0], "claude");
+        assert_eq!(resolved.argv[1], "--append-system-prompt");
+        assert_eq!(&resolved.argv[3..], ["--model", "opus"]);
     }
 
     #[test]
@@ -416,15 +471,82 @@ mod tests {
 
         // Replacing would drop Claude Code's own coding-agent instructions,
         // leaving a model with tools but nothing telling it how to use them.
+        assert_eq!(resolved.argv[1], "--append-system-prompt");
+        assert!(resolved.argv[2].ends_with("Voce e o orquestrador."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_descriptive_prompt_still_gets_an_identity() {
+        // The reported failure: a prompt that describes the goal rather than
+        // declaring "you are X" left the agent answering as the CLI itself.
+        let composed = compose_prompt(
+            "orquestrador",
+            "Aqui vamos criar o orquestrador de agentes que delega tarefas.",
+        );
+
+        assert!(composed.starts_with("You are running as \"orquestrador\""));
+        assert!(composed.contains("introduce yourself as orquestrador"));
+        assert!(
+            composed.ends_with("Aqui vamos criar o orquestrador de agentes que delega tarefas.")
+        );
+    }
+
+    #[test]
+    fn a_persona_with_no_prompt_yet_still_has_an_identity() {
+        let composed = compose_prompt("revisor", "   ");
+
+        assert!(composed.contains("introduce yourself as revisor"));
+        assert!(!composed.ends_with('\n'));
+    }
+
+    #[test]
+    fn the_identity_line_reaches_the_launched_command() {
+        let (dir, prompt_path) = scratch_prompt("identity", "Delega tudo.");
+        let mut profile = profile("orquestrador");
+        profile.harness = Some("claude".into());
+        profile.prompt_file = Some(prompt_path.to_string_lossy().into_owned());
+
+        let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
+
+        assert_eq!(resolved.argv[1], "--append-system-prompt");
+        assert!(resolved.argv[2].contains("introduce yourself as orquestrador"));
+        assert!(resolved.argv[2].contains("Delega tudo."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_prompt_file_harness_gets_the_composed_prompt_too() {
+        let (dir, prompt_path) = scratch_prompt("composed-file", "Seja rigoroso.");
+        let mut profile = profile("revisor");
+        profile.harness = Some("codex".into());
+        profile.prompt_file = Some(prompt_path.to_string_lossy().into_owned());
+
+        let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
+
+        // The path handed to the CLI is the generated one, not the user's file,
+        // so identity does not depend on which harness was picked.
+        let passed = resolved.argv[2].trim_start_matches("instructions=");
+        assert_ne!(passed, prompt_path.to_string_lossy());
+        let contents = std::fs::read_to_string(passed).expect("composed prompt written");
+        assert!(contents.contains("introduce yourself as revisor"));
+        assert!(contents.contains("Seja rigoroso."));
+        // The user's own file is left untouched.
         assert_eq!(
-            resolved.argv,
-            vec![
-                "claude".to_string(),
-                "--append-system-prompt".to_string(),
-                "Voce e o orquestrador.".to_string(),
-            ]
+            std::fs::read_to_string(&prompt_path).unwrap(),
+            "Seja rigoroso."
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_raw_command_escape_hatch_is_left_alone() {
+        let mut profile = profile("bruto");
+        profile.command = vec!["bash".into(), "-lc".into(), "echo oi".into()];
+
+        let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
+
+        assert_eq!(resolved.argv, vec!["bash", "-lc", "echo oi"]);
     }
 
     #[test]
@@ -462,10 +584,13 @@ mod tests {
         let resolved = resolve(&profile, &merge_harnesses(&[custom])).unwrap();
 
         assert_eq!(resolved.argv, vec!["weird-cli", "run"]);
-        assert_eq!(
-            resolved.env.get("WEIRD_SYSTEM_PROMPT").map(String::as_str),
-            Some("stay terse")
-        );
+        // The env placeholder carries the composed prompt, identity included.
+        let injected = resolved
+            .env
+            .get("WEIRD_SYSTEM_PROMPT")
+            .expect("prompt in env");
+        assert!(injected.contains("introduce yourself as persona"));
+        assert!(injected.ends_with("stay terse"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

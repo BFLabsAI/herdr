@@ -2300,14 +2300,18 @@ mod tests {
             .and_then(|tab| tab.terminal_id(pane_id))
             .expect("terminal for new pane")
             .clone();
-        assert_eq!(
-            app.state.terminals[&terminal_id].launch_argv,
-            Some(vec![
-                "claude".to_string(),
-                "--append-system-prompt".to_string(),
-                "You coordinate other agents.".to_string(),
-            ]),
-            "the harness template should expand with the persona prompt"
+        let argv = app.state.terminals[&terminal_id]
+            .launch_argv
+            .clone()
+            .expect("launch argv");
+        assert_eq!(argv[1], "--append-system-prompt");
+        assert!(
+            argv[2].contains("introduce yourself as orchestrator"),
+            "the persona identity should reach the launched command"
+        );
+        assert!(
+            argv[2].ends_with("You coordinate other agents."),
+            "the written prompt should follow the identity line"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
