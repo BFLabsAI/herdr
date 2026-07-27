@@ -298,6 +298,10 @@ pub struct Config {
     pub advanced: AdvancedConfig,
     pub experimental: ExperimentalConfig,
     pub remote: RemoteConfig,
+    /// Named personas available to pane splits and new spaces.
+    pub agent_profiles: Vec<AgentProfileConfig>,
+    /// Agent CLIs that can run a persona. Merged over the built-in defaults.
+    pub agent_harnesses: Vec<AgentHarnessConfig>,
 }
 
 #[derive(Debug)]
@@ -770,6 +774,111 @@ pub struct IndexedKeysConfig {
 pub struct WorktreesConfig {
     /// Root directory under which Herdr creates <repo>/<branch-slug> checkouts.
     pub directory: String,
+}
+
+/// Placeholder replaced with the persona prompt text.
+pub const HARNESS_PROMPT_PLACEHOLDER: &str = "{prompt}";
+/// Placeholder replaced with the absolute path to the persona prompt file.
+pub const HARNESS_PROMPT_FILE_PLACEHOLDER: &str = "{prompt_file}";
+
+/// A harness is the agent CLI that runs a persona.
+///
+/// The command is a template rather than a known flag, so Herdr does not need
+/// to know anything about the CLI. `{prompt}` expands to the prompt text and
+/// `{prompt_file}` to its path, which covers CLIs that take the prompt as a
+/// flag value, as a file, or through the environment:
+///
+/// ```toml
+/// [[agent_harnesses]]
+/// name = "claude"
+/// command = ["claude", "--append-system-prompt", "{prompt}"]
+/// ```
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AgentHarnessConfig {
+    /// Unique harness name, referenced by a profile's `harness` field.
+    pub name: String,
+    /// Command template. The first element is the executable.
+    pub command: Vec<String>,
+    /// Environment variables applied to the pane. Values accept the same
+    /// placeholders as `command`, for CLIs that read the prompt from the env.
+    pub env: std::collections::HashMap<String, String>,
+}
+
+impl AgentHarnessConfig {
+    /// A harness needs a name and something to execute.
+    pub fn is_valid(&self) -> bool {
+        !self.name.trim().is_empty() && self.command.iter().any(|arg| !arg.trim().is_empty())
+    }
+}
+
+/// Harnesses Herdr ships with. A `[[agent_harnesses]]` entry with the same name
+/// replaces the built-in, so these are defaults rather than a fixed list.
+pub fn builtin_agent_harnesses() -> Vec<AgentHarnessConfig> {
+    let harness = |name: &str, command: &[&str]| AgentHarnessConfig {
+        name: name.to_string(),
+        command: command.iter().map(|arg| arg.to_string()).collect(),
+        env: std::collections::HashMap::new(),
+    };
+    vec![
+        harness("claude", &["claude", "--append-system-prompt", "{prompt}"]),
+        harness(
+            "codex",
+            &["codex", "--config", "instructions={prompt_file}"],
+        ),
+        harness("gemini", &["gemini", "--system-prompt", "{prompt}"]),
+        harness("opencode", &["opencode", "--prompt", "{prompt}"]),
+    ]
+}
+
+/// A named persona that can be launched into a pane instead of a shell.
+///
+/// A persona names the role and owns the system prompt; the harness decides
+/// which CLI runs it. The same persona can therefore be run under a different
+/// harness without rewriting the prompt:
+///
+/// ```toml
+/// [[agent_profiles]]
+/// name = "orchestrator"
+/// harness = "claude"
+/// prompt_file = "orchestrator.md"
+/// ```
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AgentProfileConfig {
+    /// Unique persona name. Used by the split submenu, the API, and the CLI.
+    pub name: String,
+    /// Harness (agent CLI) that runs this persona.
+    pub harness: Option<String>,
+    /// Prompt file holding the system prompt, relative to the prompts
+    /// directory unless absolute.
+    pub prompt_file: Option<String>,
+    /// Extra harness arguments appended after the expanded command template.
+    pub extra_args: Vec<String>,
+    /// Full argv escape hatch. When set it replaces harness resolution
+    /// entirely, for commands the template model cannot express.
+    pub command: Vec<String>,
+    /// Optional human-readable summary shown next to the persona name.
+    pub description: Option<String>,
+    /// Extra environment variables applied to the launched pane.
+    pub env: std::collections::HashMap<String, String>,
+    /// Working directory for the launched pane. Falls back to the split default.
+    pub cwd: Option<String>,
+}
+
+impl AgentProfileConfig {
+    /// A profile needs a name plus something to launch: either a harness or an
+    /// explicit command.
+    pub fn is_valid(&self) -> bool {
+        if self.name.trim().is_empty() {
+            return false;
+        }
+        self.command.iter().any(|arg| !arg.trim().is_empty())
+            || self
+                .harness
+                .as_deref()
+                .is_some_and(|harness| !harness.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Deserialize)]

@@ -97,7 +97,20 @@ impl App {
     }
 
     pub(super) fn begin_tui_workspace_create(&mut self, request_id: &'static str) {
+        // With personas configured, first ask what should run in the new space.
+        // The choice is consumed by `finish_tui_workspace_create`.
+        if !self.state.agent_profiles.is_empty() && !self.state.workspace_profile_chosen {
+            self.open_new_workspace_profile_menu(request_id);
+            return;
+        }
+        self.finish_tui_workspace_create(request_id);
+    }
+
+    pub(super) fn finish_tui_workspace_create(&mut self, request_id: &'static str) {
+        let profile = self.state.pending_workspace_profile.take();
+        self.state.workspace_profile_chosen = false;
         if self.state.prompt_new_workspace_name {
+            self.state.pending_workspace_profile = profile;
             let follow_cwd = self.workspace_creation_source().and_then(|ws_idx| {
                 self.focused_pane_cwd_in_workspace(ws_idx)
                     .or_else(|| self.seed_cwd_from_workspace(ws_idx))
@@ -114,6 +127,7 @@ impl App {
                 focus: true,
                 label: None,
                 env: Default::default(),
+                profile,
             },
         );
         self.state.mode = if self.state.active.is_some() {
@@ -242,19 +256,45 @@ impl App {
         focus: bool,
         extra_env: Vec<(String, String)>,
     ) -> std::io::Result<usize> {
+        self.create_workspace_with_launch_env_and_argv(initial_cwd, focus, extra_env, None)
+    }
+
+    /// Create a workspace whose first pane optionally runs a resolved persona
+    /// command instead of the default shell.
+    pub(crate) fn create_workspace_with_launch_env_and_argv(
+        &mut self,
+        initial_cwd: PathBuf,
+        focus: bool,
+        extra_env: Vec<(String, String)>,
+        argv: Option<&[String]>,
+    ) -> std::io::Result<usize> {
         let (rows, cols) = self.state.estimate_pane_size();
-        let (ws, terminal, runtime) = Workspace::new_with_extra_env(
-            initial_cwd,
-            rows,
-            cols,
-            self.state.pane_scrollback_limit_bytes,
-            self.state.host_terminal_theme,
-            crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode),
-            self.event_tx.clone(),
-            self.render_notify.clone(),
-            self.render_dirty.clone(),
-            extra_env,
-        )?;
+        let (ws, terminal, runtime) = match argv {
+            Some(argv) => Workspace::new_argv_command_with_extra_env(
+                initial_cwd,
+                rows,
+                cols,
+                argv,
+                self.state.pane_scrollback_limit_bytes,
+                self.state.host_terminal_theme,
+                self.event_tx.clone(),
+                self.render_notify.clone(),
+                self.render_dirty.clone(),
+                extra_env,
+            )?,
+            None => Workspace::new_with_extra_env(
+                initial_cwd,
+                rows,
+                cols,
+                self.state.pane_scrollback_limit_bytes,
+                self.state.host_terminal_theme,
+                crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode),
+                self.event_tx.clone(),
+                self.render_notify.clone(),
+                self.render_dirty.clone(),
+                extra_env,
+            )?,
+        };
         self.terminal_runtimes.insert(terminal.id.clone(), runtime);
         self.state.terminals.insert(terminal.id.clone(), terminal);
         self.state.workspaces.push(ws);

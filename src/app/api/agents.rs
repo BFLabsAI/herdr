@@ -18,6 +18,59 @@ impl App {
         )
     }
 
+    pub(super) fn handle_agent_profile_list(&mut self, id: String) -> String {
+        // Only environment variable names are reported. Profile env values can
+        // hold credentials, and this list is readable by any API client.
+        let profiles = self
+            .state
+            .agent_profiles
+            .iter()
+            .map(|profile| {
+                let mut env_keys: Vec<String> = profile.env.keys().cloned().collect();
+                env_keys.sort();
+                // Report the resolved command so a caller sees what will
+                // actually run, and surface why a persona is unusable instead
+                // of letting it fail only at launch time.
+                let (command, error) =
+                    match crate::agent_profile::resolve(profile, &self.state.agent_harnesses) {
+                        Ok(resolved) => (resolved.argv, None),
+                        Err(err) => (Vec::new(), Some(err.to_string())),
+                    };
+                crate::api::schema::AgentProfileInfo {
+                    name: profile.name.clone(),
+                    harness: profile.harness.clone(),
+                    command,
+                    prompt_file: crate::agent_profile::prompt_file_path(profile)
+                        .map(|path| path.to_string_lossy().into_owned()),
+                    error,
+                    description: profile.description.clone(),
+                    cwd: profile.cwd.clone(),
+                    env_keys,
+                }
+            })
+            .collect();
+        encode_success(id, ResponseResult::AgentProfileList { profiles })
+    }
+
+    pub(super) fn handle_agent_harness_list(&mut self, id: String) -> String {
+        // Harness env values can hold credentials, so only names are reported.
+        let harnesses = self
+            .state
+            .agent_harnesses
+            .iter()
+            .map(|harness| {
+                let mut env_keys: Vec<String> = harness.env.keys().cloned().collect();
+                env_keys.sort();
+                crate::api::schema::AgentHarnessInfo {
+                    name: harness.name.clone(),
+                    command: harness.command.clone(),
+                    env_keys,
+                }
+            })
+            .collect();
+        encode_success(id, ResponseResult::AgentHarnessList { harnesses })
+    }
+
     pub(super) fn handle_agent_get(&mut self, id: String, target: AgentTarget) -> String {
         self.reconcile_managed_agent_target(&target.target);
         let agent = match self.agent_info_for_target(&target.target) {

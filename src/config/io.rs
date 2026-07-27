@@ -6,6 +6,8 @@ use super::{model::LoadedConfig, Config, CONFIG_PATH_ENV_VAR};
 
 const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "advanced",
+    "agent_harnesses",
+    "agent_profiles",
     "experimental",
     "keys",
     "onboarding",
@@ -340,6 +342,47 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
         &mut invalid_sections,
         |section| config.remote = section,
     );
+    let mut rejected_profiles = Vec::new();
+    load_live_section(
+        table,
+        "agent_profiles",
+        "agent profile config",
+        &mut diagnostics,
+        &mut invalid_sections,
+        |section: Vec<super::model::AgentProfileConfig>| {
+            let (valid, invalid): (Vec<_>, Vec<_>) =
+                section.into_iter().partition(|profile| profile.is_valid());
+            rejected_profiles = invalid;
+            config.agent_profiles = valid;
+        },
+    );
+    for profile in rejected_profiles {
+        diagnostics.push(format!(
+            "ignoring agent profile {:?}: it needs a name plus a harness or a command",
+            profile.name
+        ));
+    }
+
+    let mut rejected_harnesses = Vec::new();
+    load_live_section(
+        table,
+        "agent_harnesses",
+        "agent harness config",
+        &mut diagnostics,
+        &mut invalid_sections,
+        |section: Vec<super::model::AgentHarnessConfig>| {
+            let (valid, invalid): (Vec<_>, Vec<_>) =
+                section.into_iter().partition(|harness| harness.is_valid());
+            rejected_harnesses = invalid;
+            config.agent_harnesses = valid;
+        },
+    );
+    for harness in rejected_harnesses {
+        diagnostics.push(format!(
+            "ignoring agent harness {:?}: it needs a non-empty name and a command",
+            harness.name
+        ));
+    }
 
     Ok(LoadedConfig {
         config,
@@ -598,6 +641,138 @@ pub fn remove_section_key(content: &str, section: &str, key: &str) -> String {
     result.join("\n") + "\n"
 }
 
+/// Serialize one persona as an `[[agent_profiles]]` block.
+fn render_agent_profile_block(profile: &super::model::AgentProfileConfig) -> String {
+    fn quote(value: &str) -> String {
+        // TOML basic strings need backslashes and quotes escaped.
+        let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    }
+    fn quote_list(values: &[String]) -> String {
+        let items: Vec<String> = values.iter().map(|value| quote(value)).collect();
+        format!("[{}]", items.join(", "))
+    }
+
+    let mut block = String::from("[[agent_profiles]]\n");
+    block.push_str(&format!("name = {}\n", quote(&profile.name)));
+    if let Some(harness) = profile.harness.as_deref().filter(|s| !s.trim().is_empty()) {
+        block.push_str(&format!("harness = {}\n", quote(harness)));
+    }
+    if let Some(prompt_file) = profile
+        .prompt_file
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        block.push_str(&format!("prompt_file = {}\n", quote(prompt_file)));
+    }
+    if let Some(description) = profile
+        .description
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        block.push_str(&format!("description = {}\n", quote(description)));
+    }
+    if !profile.extra_args.is_empty() {
+        block.push_str(&format!(
+            "extra_args = {}\n",
+            quote_list(&profile.extra_args)
+        ));
+    }
+    if !profile.command.is_empty() {
+        block.push_str(&format!("command = {}\n", quote_list(&profile.command)));
+    }
+    if let Some(cwd) = profile.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+        block.push_str(&format!("cwd = {}\n", quote(cwd)));
+    }
+    if !profile.env.is_empty() {
+        let mut keys: Vec<&String> = profile.env.keys().collect();
+        keys.sort();
+        let pairs: Vec<String> = keys
+            .iter()
+            .filter_map(|key| {
+                profile
+                    .env
+                    .get(*key)
+                    .map(|value| format!("{} = {}", key, quote(value)))
+            })
+            .collect();
+        block.push_str(&format!("env = {{ {} }}\n", pairs.join(", ")));
+    }
+    block
+}
+
+/// Replace every `[[agent_profiles]]` block with the given personas, leaving
+/// the rest of the file untouched.
+///
+/// Comments written inside a profile block are not preserved, because the
+/// blocks are regenerated rather than patched in place. Everything outside
+/// those blocks, including comments, is kept verbatim.
+pub fn replace_agent_profiles(
+    content: &str,
+    profiles: &[super::model::AgentProfileConfig],
+) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    let mut in_profile_block = false;
+    let mut first_block_index = None;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[[agent_profiles]]" {
+            if first_block_index.is_none() {
+                first_block_index = Some(kept.len());
+            }
+            in_profile_block = true;
+            continue;
+        }
+        // Any other table header ends the block we were skipping.
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_profile_block = false;
+        }
+        if in_profile_block {
+            continue;
+        }
+        kept.push(line.to_string());
+    }
+
+    let mut rendered = String::new();
+    for profile in profiles {
+        if !rendered.is_empty() {
+            rendered.push('\n');
+        }
+        rendered.push_str(&render_agent_profile_block(profile));
+    }
+
+    // Re-insert where the profiles already were, so a hand-ordered config keeps
+    // its shape; otherwise append at the end.
+    let insert_at = first_block_index.unwrap_or(kept.len());
+    let head = kept[..insert_at.min(kept.len())].join("\n");
+    let tail = kept[insert_at.min(kept.len())..].join("\n");
+
+    let mut result = String::new();
+    let head_trimmed = head.trim_end();
+    if !head_trimmed.is_empty() {
+        result.push_str(head_trimmed);
+        result.push_str("\n\n");
+    }
+    if !rendered.is_empty() {
+        result.push_str(rendered.trim_end());
+        result.push('\n');
+    }
+    let tail_trimmed = tail.trim();
+    if !tail_trimmed.is_empty() {
+        if !result.is_empty() {
+            result.push('\n');
+        }
+        result.push_str(tail_trimmed);
+        result.push('\n');
+    }
+    if result.is_empty() {
+        String::new()
+    } else {
+        result
+    }
+}
+
 pub fn remove_keybinding_config_sections(content: &str) -> (String, bool) {
     let mut result = Vec::new();
     let mut removed = false;
@@ -846,6 +1021,193 @@ mod tests {
 
         std::env::remove_var(CONFIG_PATH_ENV_VAR);
         let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn load_live_config_parses_agent_profiles() {
+        let loaded = load_live_config_from_str(
+            r#"
+[[agent_profiles]]
+name = "orchestrator"
+command = ["claude", "--append-system-prompt", "You coordinate other agents."]
+description = "Plans work and delegates"
+cwd = "~/projects/app"
+
+[[agent_profiles]]
+name = "reviewer"
+command = ["codex"]
+env = { REVIEW_MODE = "strict" }
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(loaded.config.agent_profiles.len(), 2);
+        let orchestrator = &loaded.config.agent_profiles[0];
+        assert_eq!(orchestrator.name, "orchestrator");
+        assert_eq!(
+            orchestrator.command,
+            vec![
+                "claude".to_string(),
+                "--append-system-prompt".to_string(),
+                "You coordinate other agents.".to_string(),
+            ]
+        );
+        assert_eq!(
+            orchestrator.description.as_deref(),
+            Some("Plans work and delegates")
+        );
+        assert_eq!(orchestrator.cwd.as_deref(), Some("~/projects/app"));
+
+        let reviewer = &loaded.config.agent_profiles[1];
+        assert_eq!(
+            reviewer.env.get("REVIEW_MODE").map(String::as_str),
+            Some("strict")
+        );
+        assert!(loaded.diagnostics.is_empty());
+        assert!(loaded.invalid_sections.is_empty());
+    }
+
+    #[test]
+    fn load_live_config_drops_agent_profiles_missing_name_or_command() {
+        let loaded = load_live_config_from_str(
+            r#"
+[[agent_profiles]]
+name = "usable"
+command = ["claude"]
+
+[[agent_profiles]]
+name = "no-command"
+command = []
+
+[[agent_profiles]]
+name = ""
+command = ["codex"]
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(loaded.config.agent_profiles.len(), 1);
+        assert_eq!(loaded.config.agent_profiles[0].name, "usable");
+        assert_eq!(loaded.diagnostics.len(), 2);
+        assert!(loaded
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.contains("ignoring agent profile")));
+        assert!(loaded.invalid_sections.is_empty());
+    }
+
+    fn test_persona(name: &str, harness: &str) -> super::super::model::AgentProfileConfig {
+        super::super::model::AgentProfileConfig {
+            name: name.to_string(),
+            harness: Some(harness.to_string()),
+            prompt_file: Some(format!("{name}.md")),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn replace_agent_profiles_keeps_other_sections_and_their_comments() {
+        let content = r#"# my herdr config
+[ui]
+# keep this comment
+sidebar_width = 30
+
+[[agent_profiles]]
+name = "old"
+harness = "claude"
+
+[worktrees]
+directory = "~/wt"
+"#;
+
+        let updated = replace_agent_profiles(content, &[test_persona("orchestrator", "claude")]);
+
+        assert!(updated.contains("# my herdr config"));
+        assert!(updated.contains("# keep this comment"));
+        assert!(updated.contains("sidebar_width = 30"));
+        assert!(updated.contains("directory = \"~/wt\""));
+        assert!(updated.contains("name = \"orchestrator\""));
+        assert!(!updated.contains("name = \"old\""));
+        // The rewritten file must still parse.
+        let parsed: Config = toml::from_str(&updated).expect("rewritten config parses");
+        assert_eq!(parsed.agent_profiles.len(), 1);
+        assert_eq!(parsed.agent_profiles[0].name, "orchestrator");
+        assert_eq!(parsed.ui.sidebar_width, 30);
+    }
+
+    #[test]
+    fn replace_agent_profiles_appends_when_the_file_has_none() {
+        let content = "[ui]\nsidebar_width = 24\n";
+
+        let updated = replace_agent_profiles(content, &[test_persona("reviewer", "codex")]);
+
+        let parsed: Config = toml::from_str(&updated).expect("rewritten config parses");
+        assert_eq!(parsed.agent_profiles.len(), 1);
+        assert_eq!(parsed.agent_profiles[0].harness.as_deref(), Some("codex"));
+        assert_eq!(parsed.ui.sidebar_width, 24);
+    }
+
+    #[test]
+    fn replace_agent_profiles_writes_every_persona_field() {
+        let mut persona = test_persona("orchestrator", "claude");
+        persona.description = Some("Plans work".into());
+        persona.extra_args = vec!["--model".into(), "opus".into()];
+        persona.cwd = Some("~/projects/app".into());
+        persona.env.insert("ROLE".into(), "lead".into());
+
+        let updated = replace_agent_profiles("", &[persona]);
+
+        let parsed: Config = toml::from_str(&updated).expect("rewritten config parses");
+        let written = &parsed.agent_profiles[0];
+        assert_eq!(written.description.as_deref(), Some("Plans work"));
+        assert_eq!(written.extra_args, vec!["--model", "opus"]);
+        assert_eq!(written.cwd.as_deref(), Some("~/projects/app"));
+        assert_eq!(written.env.get("ROLE").map(String::as_str), Some("lead"));
+        assert_eq!(written.prompt_file.as_deref(), Some("orchestrator.md"));
+    }
+
+    #[test]
+    fn replace_agent_profiles_escapes_quotes_and_backslashes() {
+        let mut persona = test_persona("weird", "claude");
+        persona.description = Some(r#"say "hi" \ bye"#.into());
+
+        let updated = replace_agent_profiles("", &[persona]);
+
+        let parsed: Config = toml::from_str(&updated).expect("rewritten config parses");
+        assert_eq!(
+            parsed.agent_profiles[0].description.as_deref(),
+            Some(r#"say "hi" \ bye"#)
+        );
+    }
+
+    #[test]
+    fn replace_agent_profiles_with_an_empty_list_removes_the_blocks() {
+        let content = "[ui]\nsidebar_width = 24\n\n[[agent_profiles]]\nname = \"gone\"\nharness = \"claude\"\n";
+
+        let updated = replace_agent_profiles(content, &[]);
+
+        let parsed: Config = toml::from_str(&updated).expect("rewritten config parses");
+        assert!(parsed.agent_profiles.is_empty());
+        assert_eq!(parsed.ui.sidebar_width, 24);
+    }
+
+    #[test]
+    fn replace_agent_profiles_round_trips_multiple_personas() {
+        let updated = replace_agent_profiles(
+            "",
+            &[
+                test_persona("orchestrator", "claude"),
+                test_persona("reviewer", "codex"),
+            ],
+        );
+
+        let parsed: Config = toml::from_str(&updated).expect("rewritten config parses");
+        let names: Vec<&str> = parsed
+            .agent_profiles
+            .iter()
+            .map(|profile| profile.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["orchestrator", "reviewer"]);
     }
 
     #[test]

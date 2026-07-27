@@ -3010,6 +3010,13 @@
               "default": false,
               "type": "boolean"
             },
+            "profile": {
+              "description": "Name of an `[[agent_profiles]]` entry to launch in the new pane instead\nof the default shell. The profile supplies the command; `cwd` and `env`\ngiven here take precedence over the profile's own values.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "ratio": {
               "format": "float",
               "type": [
@@ -4077,6 +4084,13 @@
                 "string",
                 "null"
               ]
+            },
+            "profile": {
+              "description": "Persona to launch in the workspace's first pane instead of a shell.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "type": "object"
@@ -4964,6 +4978,38 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/AgentWaitParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.profile.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.harness.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
             }
           },
           "required": [
@@ -5967,6 +6013,31 @@
     },
     "success_response": {
       "$defs": {
+        "AgentHarnessInfo": {
+          "description": "A registered harness, as reported by `agent.harness.list`.",
+          "properties": {
+            "command": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "env_keys": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "command"
+          ],
+          "type": "object"
+        },
         "AgentInfo": {
           "properties": {
             "agent": {
@@ -6151,6 +6222,64 @@
             "source",
             "source_kind",
             "local_override_shadowing_remote"
+          ],
+          "type": "object"
+        },
+        "AgentProfileInfo": {
+          "description": "A configured `[[agent_profiles]]` entry, as reported by `agent.profile.list`.",
+          "properties": {
+            "command": {
+              "description": "Resolved argv, or the resolve error when the persona is not launchable.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "env_keys": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "error": {
+              "description": "Why this persona cannot currently be launched, if that is the case.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "harness": {
+              "description": "Harness (agent CLI) that runs this persona, when it uses one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "prompt_file": {
+              "description": "Absolute path of the persona's prompt file, when it declares one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name"
           ],
           "type": "object"
         },
@@ -8786,6 +8915,44 @@
               "required": [
                 "type",
                 "agents"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "profiles": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/AgentProfileInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "agent_profile_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "profiles"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "harnesses": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/AgentHarnessInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "agent_harness_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "harnesses"
               ],
               "type": "object"
             },

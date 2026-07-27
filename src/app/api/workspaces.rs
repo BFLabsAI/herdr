@@ -47,11 +47,34 @@ impl App {
             });
             self.resolve_new_terminal_cwd(follow_cwd)
         });
-        let extra_env = match super::env::normalize_launch_env(params.env) {
+        let profile = match params.profile.as_deref() {
+            Some(name) => match self.state.resolve_agent_profile(name) {
+                Ok(resolved) => Some(resolved),
+                Err(err) => return encode_error(id, err.code(), err.to_string()),
+            },
+            None => None,
+        };
+        // Explicit request env wins over the persona's env.
+        let mut merged_env = profile
+            .as_ref()
+            .map(|profile| profile.env.clone())
+            .unwrap_or_default();
+        merged_env.extend(params.env);
+        let extra_env = match super::env::normalize_launch_env(merged_env) {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
         };
-        match self.create_workspace_with_launch_env(cwd, params.focus, extra_env) {
+        let cwd = profile
+            .as_ref()
+            .and_then(|profile| profile.cwd.as_deref())
+            .map(crate::worktree::expand_tilde_absolute_path)
+            .unwrap_or(cwd);
+        match self.create_workspace_with_launch_env_and_argv(
+            cwd,
+            params.focus,
+            extra_env,
+            profile.as_ref().map(|profile| profile.argv.as_slice()),
+        ) {
             Ok(index) => {
                 if let Some(label) = params.label {
                     if let Some(workspace) = self.state.workspaces.get_mut(index) {
@@ -343,6 +366,7 @@ mod tests {
                 focus: false,
                 label: None,
                 env: Default::default(),
+                profile: None,
             },
         );
 

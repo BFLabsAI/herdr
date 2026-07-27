@@ -1,0 +1,486 @@
+//! Resolving a persona plus its harness into a launchable command.
+//!
+//! A profile names a persona and owns its system prompt; a harness is the agent
+//! CLI that runs it. Harness commands are templates rather than hardcoded flags
+//! so any CLI can be described without Herdr knowing it: `{prompt}` expands to
+//! the prompt text and `{prompt_file}` to the prompt file path.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::config::{
+    AgentHarnessConfig, AgentProfileConfig, HARNESS_PROMPT_FILE_PLACEHOLDER,
+    HARNESS_PROMPT_PLACEHOLDER,
+};
+
+/// Directory holding persona prompt files.
+pub fn prompts_dir() -> PathBuf {
+    crate::config::config_dir().join("prompts")
+}
+
+/// Absolute path of a profile's prompt file, if it declares one. Relative
+/// values resolve inside [`prompts_dir`].
+pub fn prompt_file_path(profile: &AgentProfileConfig) -> Option<PathBuf> {
+    let raw = profile.prompt_file.as_deref()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    // Only `~` is expanded here. Resolving a relative value against the process
+    // cwd would make the prompt depend on where Herdr happens to be started.
+    let expanded = crate::worktree::expand_tilde_path(raw);
+    if expanded.is_absolute() {
+        Some(expanded)
+    } else {
+        Some(prompts_dir().join(expanded))
+    }
+}
+
+/// Default prompt file name for a persona.
+pub fn default_prompt_file_name(profile_name: &str) -> String {
+    let slug: String = profile_name
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        "persona.md".to_string()
+    } else {
+        format!("{slug}.md")
+    }
+}
+
+/// Why a profile could not be turned into a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolveError {
+    /// The profile names a harness that is not registered.
+    UnknownHarness { harness: String },
+    /// The profile has neither an explicit command nor a harness.
+    NoCommand,
+    /// The harness template expands to nothing runnable.
+    EmptyCommand { harness: String },
+    /// The prompt file is referenced but could not be read.
+    PromptUnreadable { path: PathBuf, message: String },
+}
+
+impl ResolveError {
+    /// Stable machine-readable code, used for API error responses.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownHarness { .. } => "agent_harness_not_found",
+            Self::NoCommand | Self::EmptyCommand { .. } => "agent_profile_not_launchable",
+            Self::PromptUnreadable { .. } => "agent_prompt_unreadable",
+        }
+    }
+}
+
+impl std::fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownHarness { harness } => {
+                write!(f, "no agent harness named {harness:?}")
+            }
+            Self::NoCommand => write!(f, "profile has neither a harness nor a command"),
+            Self::EmptyCommand { harness } => {
+                write!(f, "harness {harness:?} expands to an empty command")
+            }
+            Self::PromptUnreadable { path, message } => {
+                write!(
+                    f,
+                    "could not read prompt file {}: {message}",
+                    path.display()
+                )
+            }
+        }
+    }
+}
+
+/// Failure looking up or resolving a persona by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileError {
+    /// No persona is configured under that name.
+    UnknownProfile { profile: String },
+    /// The persona exists but could not be turned into a command.
+    Resolve(ResolveError),
+}
+
+impl ProfileError {
+    /// Stable machine-readable code, used for API error responses.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownProfile { .. } => "agent_profile_not_found",
+            Self::Resolve(err) => err.code(),
+        }
+    }
+}
+
+impl std::fmt::Display for ProfileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownProfile { profile } => write!(f, "no agent profile named {profile:?}"),
+            Self::Resolve(err) => err.fmt(f),
+        }
+    }
+}
+
+/// A profile resolved into something the pane layer can spawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedProfile {
+    pub argv: Vec<String>,
+    pub env: HashMap<String, String>,
+    pub cwd: Option<String>,
+}
+
+/// Merge configured harnesses over the built-in defaults. A configured harness
+/// replaces a built-in with the same name, matched case-insensitively.
+pub fn merge_harnesses(configured: &[AgentHarnessConfig]) -> Vec<AgentHarnessConfig> {
+    let mut merged = crate::config::builtin_agent_harnesses();
+    for harness in configured {
+        if !harness.is_valid() {
+            continue;
+        }
+        match merged.iter_mut().find(|existing| {
+            existing
+                .name
+                .trim()
+                .eq_ignore_ascii_case(harness.name.trim())
+        }) {
+            Some(existing) => *existing = harness.clone(),
+            None => merged.push(harness.clone()),
+        }
+    }
+    merged
+}
+
+/// Look up a harness by name, ignoring case and surrounding whitespace.
+pub fn find_harness<'a>(
+    harnesses: &'a [AgentHarnessConfig],
+    name: &str,
+) -> Option<&'a AgentHarnessConfig> {
+    let wanted = name.trim();
+    harnesses
+        .iter()
+        .find(|harness| harness.name.trim().eq_ignore_ascii_case(wanted))
+}
+
+fn expand_placeholders(value: &str, prompt: &str, prompt_path: &str) -> String {
+    value
+        .replace(HARNESS_PROMPT_PLACEHOLDER, prompt)
+        .replace(HARNESS_PROMPT_FILE_PLACEHOLDER, prompt_path)
+}
+
+fn read_prompt(path: &Path) -> Result<String, ResolveError> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(contents.trim_end().to_string()),
+        // A persona without a written prompt yet is usable; it simply has no
+        // prompt text to inject.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(ResolveError::PromptUnreadable {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        }),
+    }
+}
+
+/// Turn a profile into a command, reading its prompt file when one is set.
+pub fn resolve(
+    profile: &AgentProfileConfig,
+    harnesses: &[AgentHarnessConfig],
+) -> Result<ResolvedProfile, ResolveError> {
+    let mut env = profile.env.clone();
+
+    // The explicit command escape hatch bypasses harness resolution entirely.
+    if profile.command.iter().any(|arg| !arg.trim().is_empty()) {
+        return Ok(ResolvedProfile {
+            argv: profile.command.clone(),
+            env,
+            cwd: profile.cwd.clone(),
+        });
+    }
+
+    let Some(harness_name) = profile
+        .harness
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return Err(ResolveError::NoCommand);
+    };
+    let Some(harness) = find_harness(harnesses, harness_name) else {
+        return Err(ResolveError::UnknownHarness {
+            harness: harness_name.to_string(),
+        });
+    };
+
+    let prompt_path = prompt_file_path(profile);
+    let prompt = match prompt_path.as_deref() {
+        Some(path) => read_prompt(path)?,
+        None => String::new(),
+    };
+    let prompt_path_str = prompt_path
+        .as_deref()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let mut argv: Vec<String> = harness
+        .command
+        .iter()
+        .map(|arg| expand_placeholders(arg, &prompt, &prompt_path_str))
+        .collect();
+    argv.extend(profile.extra_args.iter().cloned());
+    argv.retain(|arg| !arg.is_empty());
+    if argv.is_empty() {
+        return Err(ResolveError::EmptyCommand {
+            harness: harness_name.to_string(),
+        });
+    }
+
+    // Harness env first so a persona can override it.
+    let mut resolved_env: HashMap<String, String> = harness
+        .env
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                expand_placeholders(value, &prompt, &prompt_path_str),
+            )
+        })
+        .collect();
+    resolved_env.extend(env.drain());
+
+    Ok(ResolvedProfile {
+        argv,
+        env: resolved_env,
+        cwd: profile.cwd.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn harness(name: &str, command: &[&str]) -> AgentHarnessConfig {
+        AgentHarnessConfig {
+            name: name.to_string(),
+            command: command.iter().map(|arg| arg.to_string()).collect(),
+            env: HashMap::new(),
+        }
+    }
+
+    fn profile(name: &str) -> AgentProfileConfig {
+        AgentProfileConfig {
+            name: name.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// Unique scratch directory for a test, removed by the caller.
+    fn scratch_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-agent-profile-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    /// Write a prompt file inside a scratch dir and return both paths.
+    fn scratch_prompt(label: &str, contents: &str) -> (PathBuf, PathBuf) {
+        let dir = scratch_dir(label);
+        let path = dir.join("persona.md");
+        std::fs::write(&path, contents).expect("write prompt");
+        (dir, path)
+    }
+
+    #[test]
+    fn explicit_command_bypasses_harness_resolution() {
+        let mut profile = profile("raw");
+        profile.command = vec!["bash".into(), "-lc".into(), "echo hi".into()];
+        profile.harness = Some("claude".into());
+
+        let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
+
+        assert_eq!(resolved.argv, vec!["bash", "-lc", "echo hi"]);
+    }
+
+    #[test]
+    fn missing_harness_and_command_is_an_error() {
+        let err = resolve(&profile("empty"), &merge_harnesses(&[])).unwrap_err();
+
+        assert_eq!(err, ResolveError::NoCommand);
+    }
+
+    #[test]
+    fn unknown_harness_is_reported_by_name() {
+        let mut profile = profile("persona");
+        profile.harness = Some("nope".into());
+
+        let err = resolve(&profile, &merge_harnesses(&[])).unwrap_err();
+
+        assert_eq!(
+            err,
+            ResolveError::UnknownHarness {
+                harness: "nope".into()
+            }
+        );
+        assert_eq!(err.code(), "agent_harness_not_found");
+    }
+
+    #[test]
+    fn prompt_placeholder_expands_to_file_contents() {
+        let (dir, prompt_path) = scratch_prompt("prompt-text", "You coordinate other agents.\n");
+        let mut profile = profile("orchestrator");
+        profile.harness = Some("claude".into());
+        profile.prompt_file = Some(prompt_path.to_string_lossy().into_owned());
+
+        let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
+
+        assert_eq!(
+            resolved.argv,
+            vec![
+                "claude".to_string(),
+                "--append-system-prompt".to_string(),
+                "You coordinate other agents.".to_string(),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn prompt_file_placeholder_expands_to_the_path() {
+        let (dir, prompt_path) = scratch_prompt("prompt-path", "be careful");
+        let mut profile = profile("reviewer");
+        profile.harness = Some("codex".into());
+        profile.prompt_file = Some(prompt_path.to_string_lossy().into_owned());
+
+        let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
+
+        assert_eq!(
+            resolved.argv,
+            vec![
+                "codex".to_string(),
+                "--config".to_string(),
+                format!("instructions={}", prompt_path.display()),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_persona_without_a_written_prompt_still_launches() {
+        let mut profile = profile("fresh");
+        profile.harness = Some("claude".into());
+        profile.prompt_file = Some("/definitely/missing/persona.md".into());
+
+        let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
+
+        // The empty prompt argument is dropped rather than passed as "".
+        assert_eq!(resolved.argv, vec!["claude", "--append-system-prompt"]);
+    }
+
+    #[test]
+    fn extra_args_are_appended_after_the_template() {
+        let mut profile = profile("persona");
+        profile.harness = Some("claude".into());
+        profile.extra_args = vec!["--model".into(), "opus".into()];
+
+        let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
+
+        assert_eq!(
+            resolved.argv,
+            vec!["claude", "--append-system-prompt", "--model", "opus"]
+        );
+    }
+
+    #[test]
+    fn a_configured_harness_replaces_the_builtin_of_the_same_name() {
+        let custom = harness("claude", &["my-claude-wrapper", "--sys", "{prompt}"]);
+
+        let merged = merge_harnesses(&[custom]);
+
+        let resolved = find_harness(&merged, "CLAUDE").unwrap();
+        assert_eq!(resolved.command[0], "my-claude-wrapper");
+        // Replacing one built-in leaves the others in place.
+        assert!(find_harness(&merged, "codex").is_some());
+    }
+
+    #[test]
+    fn an_unknown_cli_can_be_registered_without_herdr_knowing_it() {
+        let (dir, prompt_path) = scratch_prompt("weird-cli", "stay terse");
+        let mut custom = harness("weird", &["weird-cli", "run"]);
+        custom
+            .env
+            .insert("WEIRD_SYSTEM_PROMPT".into(), "{prompt}".into());
+        let mut profile = profile("persona");
+        profile.harness = Some("weird".into());
+        profile.prompt_file = Some(prompt_path.to_string_lossy().into_owned());
+
+        let resolved = resolve(&profile, &merge_harnesses(&[custom])).unwrap();
+
+        assert_eq!(resolved.argv, vec!["weird-cli", "run"]);
+        assert_eq!(
+            resolved.env.get("WEIRD_SYSTEM_PROMPT").map(String::as_str),
+            Some("stay terse")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn profile_env_overrides_harness_env() {
+        let mut custom = harness("weird", &["weird-cli"]);
+        custom.env.insert("MODE".into(), "harness".into());
+        let mut profile = profile("persona");
+        profile.harness = Some("weird".into());
+        profile.env.insert("MODE".into(), "persona".into());
+
+        let resolved = resolve(&profile, &merge_harnesses(&[custom])).unwrap();
+
+        assert_eq!(
+            resolved.env.get("MODE").map(String::as_str),
+            Some("persona")
+        );
+    }
+
+    #[test]
+    fn a_relative_prompt_file_resolves_inside_the_prompts_dir_not_the_cwd() {
+        let mut profile = profile("orchestrator");
+        profile.prompt_file = Some("orchestrator.md".into());
+
+        let path = prompt_file_path(&profile).expect("prompt path");
+
+        assert_eq!(path, prompts_dir().join("orchestrator.md"));
+        assert_ne!(
+            path,
+            std::env::current_dir().unwrap().join("orchestrator.md"),
+            "a relative prompt must not depend on the process working directory"
+        );
+    }
+
+    #[test]
+    fn an_absolute_prompt_file_is_used_as_given() {
+        let mut profile = profile("orchestrator");
+        profile.prompt_file = Some("/etc/herdr/persona.md".into());
+
+        assert_eq!(
+            prompt_file_path(&profile),
+            Some(PathBuf::from("/etc/herdr/persona.md"))
+        );
+    }
+
+    #[test]
+    fn default_prompt_file_name_slugifies_the_persona() {
+        assert_eq!(default_prompt_file_name("Orquestrador"), "orquestrador.md");
+        assert_eq!(
+            default_prompt_file_name("code reviewer"),
+            "code-reviewer.md"
+        );
+        assert_eq!(default_prompt_file_name("  "), "persona.md");
+    }
+}

@@ -125,6 +125,10 @@ pub enum Method {
     AgentPrompt(AgentPromptParams),
     #[serde(rename = "agent.wait")]
     AgentWait(AgentWaitParams),
+    #[serde(rename = "agent.profile.list")]
+    AgentProfileList(EmptyParams),
+    #[serde(rename = "agent.harness.list")]
+    AgentHarnessList(EmptyParams),
     #[serde(rename = "pane.split")]
     PaneSplit(PaneSplitParams),
     #[serde(rename = "pane.swap")]

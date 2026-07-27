@@ -106,7 +106,7 @@ Raw socket method names use dot notation:
 | Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.graphics.info`, `pane.graphics.set`, `pane.graphics.clear`, `pane.graphics.stream`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.close`, `pane.wait_for_output` |
 | Popup | `popup.close` |
 | Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio` |
-| Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.view.set`, `agent.view.clear` |
+| Agent | `agent.list`, `agent.profile.list`, `agent.harness.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.view.set`, `agent.view.clear` |
 | Events | `events.subscribe`, `events.wait` |
 | Integrations | `integration.install`, `integration.uninstall` |
 | Plugins | `plugin.link`, `plugin.list`, `plugin.unlink`, `plugin.enable`, `plugin.disable`, `plugin.action.list`, `plugin.action.invoke`, `plugin.log.list`, `plugin.pane.open`, `plugin.pane.focus`, `plugin.pane.close` |
@@ -144,8 +144,26 @@ like `ctrl+h`, `control+j`, `alt+x`, and `shift+tab`, function keys like
 {"id":"req_resize","method":"pane.resize","params":{"pane_id":"w1:p1","direction":"right","amount":0.1}}
 {"id":"req_zoom","method":"pane.zoom","params":{"pane_id":"w1:p1","mode":"toggle"}}
 {"id":"req_split","method":"pane.split","params":{"direction":"right","ratio":0.333,"env":{"HERDR_ROLE":"tests"}}}
+{"id":"req_split_profile","method":"pane.split","params":{"direction":"right","profile":"orchestrator"}}
+{"id":"req_profiles","method":"agent.profile.list","params":{}}
+{"id":"req_harnesses","method":"agent.harness.list","params":{}}
 {"id":"req_process","method":"pane.process_info","params":{"pane_id":"w1:p1"}}
 ```
+
+`pane.split` and `workspace.create` accept an optional `profile` naming an `[[agent_profiles]]` persona from the config. The persona supplies the command launched in the new pane or space instead of the default shell; `cwd` and `env` given in the request take precedence over the persona's own values. Names match case-insensitively.
+
+Resolution errors are reported rather than silently opening a shell:
+
+| Code | Meaning |
+| --- | --- |
+| `agent_profile_not_found` | No persona is configured under that name |
+| `agent_harness_not_found` | The persona names a harness that is not registered |
+| `agent_profile_not_launchable` | The persona has neither a harness nor a command, or the harness expands to nothing |
+| `agent_prompt_unreadable` | The persona's prompt file exists but could not be read |
+
+`agent.profile.list` returns the configured personas so a caller can discover what it may launch. Each entry reports `name`, the resolved `command`, and optional `harness`, `prompt_file`, `description` and `cwd`. A persona that cannot currently be launched reports `error` instead of a command, so a caller sees the problem before trying. Environment variables are reported as `env_keys` (names only), because their values may hold credentials.
+
+`agent.harness.list` returns the registered harnesses — the built-ins merged with any `[[agent_harnesses]]` overrides — as `name`, `command` template, and `env_keys`.
 
 `pane.current` returns a single `PaneInfo`. When `caller_pane_id` is present,
 Herdr returns that pane. When it is omitted, Herdr returns the active focused

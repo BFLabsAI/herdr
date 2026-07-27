@@ -372,13 +372,8 @@ impl App {
                 second,
             } => {
                 let second_leaf = first_layout_leaf(second);
-                let new_pane = self.layout_split_pane(
-                    ws_idx,
-                    pane_id,
-                    direction.clone(),
-                    *ratio,
-                    second_leaf,
-                )?;
+                let new_pane =
+                    self.layout_split_pane(ws_idx, pane_id, *direction, *ratio, second_leaf)?;
                 self.apply_layout_node_to_pane(ws_idx, pane_id, first)?;
                 self.apply_layout_node_to_pane(ws_idx, new_pane, second)
             }

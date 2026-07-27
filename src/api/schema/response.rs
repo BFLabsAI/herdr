@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::agents::AgentInfo;
+use super::agents::{AgentHarnessInfo, AgentInfo, AgentProfileInfo};
 use super::common::{ClientWindowTitleReason, NotificationShowReason};
 use super::events::EventEnvelope;
 use super::integrations::{
@@ -106,6 +106,12 @@ pub enum ResponseResult {
     },
     AgentList {
         agents: Vec<AgentInfo>,
+    },
+    AgentProfileList {
+        profiles: Vec<AgentProfileInfo>,
+    },
+    AgentHarnessList {
+        harnesses: Vec<AgentHarnessInfo>,
     },
     AgentView {
         active: bool,

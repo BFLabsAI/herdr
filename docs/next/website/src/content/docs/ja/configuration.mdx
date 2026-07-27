@@ -79,6 +79,62 @@ new_cwd = "follow"
 
 `new_cwd = "follow"` はデフォルトの挙動を保ち、元のペインまたはワークスペースを継承します。元のワークスペースがない場合、Herdr は `$HOME` で起動します。常に `$HOME` で起動するには `"home"` を、Herdr のプロセスディレクトリを使うには `"current"` を、または `"~/Projects"` のような固定パスを使ってください。CLI またはソケット API から明示的に指定された `--cwd` の値は引き続き優先されます。
 
+## エージェントプロファイル
+
+エージェントプロファイルは**ペルソナ**です。システムプロンプトを持つ名前付きの役割を表します。**ハーネス**は、そのペルソナを実行するエージェント CLI です。ペインの分割やスペースの作成時に、シェルの代わりにペルソナを起動できるため、オーケストレーターやレビュアーといった役割に専念するペインを作れます。
+
+```toml
+[[agent_profiles]]
+name = "orchestrator"
+harness = "claude"
+prompt_file = "orchestrator.md"
+description = "Plans work and delegates"
+extra_args = ["--model", "opus"]
+cwd = "~/projects/app"
+env = { ORCHESTRATOR = "1" }
+```
+
+`name` は必須で、加えて `harness` か明示的な `command` のどちらかが必要です。どちらも無いプロファイルは設定診断とともに無視されます。`prompt_file` は絶対パスでない限り `~/.config/herdr/prompts/` 内で解決され、システムプロンプトを複数段落のプレーンテキストとして保持します。`extra_args` はハーネスのコマンドの後ろに追加されます。`description` はメニューで名前の横に表示されます。`cwd` と `env` は任意で、起動するペインに適用されます。
+
+プロンプトが独立したファイルにあるため、同じペルソナを書き直さずに別のハーネスへ向けられ、他のファイルと同様に Git で管理できます。
+
+### ハーネス
+
+ハーネスはエージェント CLI の起動方法を記述します。コマンドは固定のフラグではなく**テンプレート**なので、Herdr が中身を知らなくても任意の CLI を記述できます:
+
+```toml
+[[agent_harnesses]]
+name = "claude"
+command = ["claude", "--append-system-prompt", "{prompt}"]
+
+[[agent_harnesses]]
+name = "codex"
+command = ["codex", "--config", "instructions={prompt_file}"]
+```
+
+`{prompt}` はプロンプト本文に、`{prompt_file}` はプロンプトファイルのパスに展開されます。どちらのプレースホルダーもハーネスの `env` の値で使えるため、システムプロンプトを環境変数から読む CLI にも対応できます。空に展開された引数は取り除かれるので、まだプロンプトを書いていないペルソナでも起動します。
+
+Herdr は `claude`、`codex`、`gemini`、`opencode` の組み込みハーネスを同梱しています。同名の `[[agent_harnesses]]` を宣言すると組み込みを置き換え、それ以外の名前は新しいハーネスとして追加されます。
+
+### ペルソナの作成と利用
+
+サイドバーの `AGENTS` セクションの末尾に `+ new agent` の行があります。ペルソナ名、続いて実行するハーネスを尋ね、プロファイルを `config.toml` に書き込み、プロンプトファイルを作成し、`$EDITOR` をペインで開くので、実際の段落でシステムプロンプトを書けます。
+
+ペルソナが 1 つ以上設定されていると、ペインのコンテキストメニューの `Split right` と `Split down` は `Normal shell` と各ペルソナを並べた後続メニューを開き、スペースの作成でも同じ質問をします。`Normal shell` を選ぶと従来どおりの動作です。ペルソナが未設定の場合、どちらのフローもメニューを表示しません。
+
+プロファイルはライブで読み込まれるため、手で編集した内容も `herdr server reload-config` でサーバーを再起動せずに反映できます。
+
+ペルソナは TUI の外からも利用でき、これがオーケストレーションを可能にします。あるペインで動作するエージェントが、別のペインやスペースごと、異なるペルソナで起動できます:
+
+```bash
+herdr agent profiles
+herdr agent harnesses
+herdr pane split --current --direction right --profile orchestrator
+herdr workspace create --profile reviewer
+```
+
+`agent.profile.list` と `agent.harness.list` メソッド、および `pane.split` と `workspace.create` の `profile` フィールドについては [Socket API](/docs/preview/socket-api/) を参照してください。
+
 ## Worktree
 
 サイドバーから作成される Git worktree チェックアウトに Herdr が使うルートディレクトリを設定します:

@@ -657,6 +657,12 @@ impl App {
             kitty_graphics_enabled: config.experimental.kitty_graphics,
             default_shell: config.terminal.default_shell.clone(),
             shell_mode: config.terminal.shell_mode,
+            agent_profiles: config.agent_profiles.clone(),
+            agent_harnesses: crate::agent_profile::merge_harnesses(&config.agent_harnesses),
+            pending_agent_profile_name: None,
+            pending_workspace_create_request: None,
+            pending_workspace_profile: None,
+            workspace_profile_chosen: false,
             new_terminal_cwd: config.terminal.new_cwd.clone(),
             pane_scrollback_limit_bytes: config.advanced.scrollback_limit_bytes,
             accent: crate::config::parse_color(&config.ui.accent),
@@ -968,6 +974,7 @@ impl App {
                         focus: true,
                         label: None,
                         env: Default::default(),
+                        profile: None,
                     },
                 );
                 needs_render = true;
@@ -1007,6 +1014,7 @@ impl App {
                         focus: true,
                         label: None,
                         env: Default::default(),
+                        profile: None,
                     },
                 );
                 needs_render = true;
@@ -1538,6 +1546,15 @@ impl App {
             self.state.new_terminal_cwd = config.terminal.new_cwd.clone();
         }
 
+        if !invalid_section("agent_profiles") {
+            self.state.agent_profiles = config.agent_profiles.clone();
+        }
+
+        if !invalid_section("agent_harnesses") {
+            self.state.agent_harnesses =
+                crate::agent_profile::merge_harnesses(&config.agent_harnesses);
+        }
+
         if !invalid_section("worktrees") {
             self.state.worktree_directory =
                 crate::worktree::expand_tilde_absolute_path(&config.worktrees.directory);
@@ -1759,7 +1776,7 @@ impl App {
             Mode::Copy => {
                 self.handle_copy_mode_key(key);
             }
-            Mode::RenameWorkspace | Mode::RenameTab | Mode::RenamePane => {
+            Mode::RenameWorkspace | Mode::RenameTab | Mode::RenamePane | Mode::NewAgentProfile => {
                 self.handle_rename_key_via_api(key_event);
             }
             Mode::NewLinkedWorktree => {
@@ -4239,6 +4256,7 @@ mod tests {
                 cwd: None,
                 focus: false,
                 env: Default::default(),
+                profile: None,
             }),
         });
         let response: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -4319,6 +4337,7 @@ mod tests {
                 cwd: None,
                 focus: true,
                 env: Default::default(),
+                profile: None,
             }),
         });
         let response: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -4365,6 +4384,7 @@ mod tests {
                 cwd: None,
                 focus: false,
                 env: Default::default(),
+                profile: None,
             }),
         });
         let response: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -4411,6 +4431,7 @@ mod tests {
                 cwd: None,
                 focus: false,
                 env: Default::default(),
+                profile: None,
             }),
         });
         let response: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -5596,6 +5617,7 @@ last_pane = "prefix+tab"
             x: 2,
             y: 2,
             list: state::MenuListState::new(1),
+            dynamic_items: Vec::new(),
         });
         app.state.mode = Mode::ContextMenu;
 

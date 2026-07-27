@@ -801,6 +801,8 @@ pub enum Mode {
     RenameWorkspace,
     RenameTab,
     RenamePane,
+    /// Naming a new persona before picking its harness.
+    NewAgentProfile,
     NewLinkedWorktree,
     OpenExistingWorktree,
     ConfirmRemoveWorktree,
@@ -1216,6 +1218,21 @@ pub enum ContextMenuKind {
         source_pane_id: Option<PaneId>,
         has_manual_label: bool,
     },
+    /// Harness picker shown while creating a persona. Its entries are the
+    /// registered harness names, so they live in `dynamic_items`.
+    NewAgentHarness,
+    /// Persona picker shown while creating a space, offering a plain shell or
+    /// one of the configured personas.
+    NewWorkspaceProfile,
+    /// Follow-up menu shown after choosing a split direction, letting the user
+    /// pick a plain shell or one of the configured agent profiles. Its entries
+    /// are runtime values, so they live in `ContextMenuState::dynamic_items`.
+    PaneSplitProfile {
+        ws_idx: usize,
+        tab_idx: usize,
+        pane_id: PaneId,
+        direction: crate::api::schema::SplitDirection,
+    },
 }
 
 /// Right-click context menu state.
@@ -1224,11 +1241,42 @@ pub struct ContextMenuState {
     pub x: u16,
     pub y: u16,
     pub list: MenuListState,
+    /// Entries for menus whose contents are not known at compile time, such as
+    /// the split profile submenu. Empty for every statically defined menu.
+    pub dynamic_items: Vec<String>,
 }
 
+/// Label for the split submenu entry that launches a plain shell.
+pub const SPLIT_PROFILE_PLAIN_LABEL: &str = "Normal shell";
+
 impl ContextMenuState {
-    pub fn items(&self) -> &'static [&'static str] {
+    /// Build a menu whose entries come from configuration rather than a fixed list.
+    pub fn with_dynamic_items(kind: ContextMenuKind, x: u16, y: u16, items: Vec<String>) -> Self {
+        Self {
+            kind,
+            x,
+            y,
+            list: MenuListState::new(0),
+            dynamic_items: items,
+        }
+    }
+
+    pub fn items(&self) -> Vec<&str> {
         match self.kind {
+            ContextMenuKind::PaneSplitProfile { .. }
+            | ContextMenuKind::NewAgentHarness
+            | ContextMenuKind::NewWorkspaceProfile => {
+                self.dynamic_items.iter().map(String::as_str).collect()
+            }
+            _ => self.static_items().to_vec(),
+        }
+    }
+
+    fn static_items(&self) -> &'static [&'static str] {
+        match self.kind {
+            ContextMenuKind::PaneSplitProfile { .. }
+            | ContextMenuKind::NewAgentHarness
+            | ContextMenuKind::NewWorkspaceProfile => &[],
             ContextMenuKind::Workspace { .. } => &["Rename", "Close"],
             ContextMenuKind::GitWorkspace {
                 is_linked_worktree: false,
@@ -1450,6 +1498,14 @@ pub struct AppState {
     pub request_complete_onboarding: bool,
     pub name_input: String,
     pub name_input_replace_on_type: bool,
+    /// Persona being created, held between the name prompt and harness choice.
+    pub pending_agent_profile_name: Option<String>,
+    /// Request id carried across the space persona menu.
+    pub pending_workspace_create_request: Option<&'static str>,
+    /// Persona chosen for the space being created, if any.
+    pub pending_workspace_profile: Option<String>,
+    /// Whether the space being created already went through the persona choice.
+    pub workspace_profile_chosen: bool,
     pub release_notes: Option<ReleaseNotesState>,
     pub product_announcement: Option<ProductAnnouncementState>,
     pub keybind_help: KeybindHelpState,
@@ -1533,6 +1589,10 @@ pub struct AppState {
     pub kitty_graphics_enabled: bool,
     pub default_shell: String,
     pub shell_mode: crate::config::ShellModeConfig,
+    /// Named personas from `[[agent_profiles]]`, used by pane splits and spaces.
+    pub agent_profiles: Vec<crate::config::AgentProfileConfig>,
+    /// Agent CLIs that can run a persona, built-ins merged with `[[agent_harnesses]]`.
+    pub agent_harnesses: Vec<crate::config::AgentHarnessConfig>,
     pub new_terminal_cwd: NewTerminalCwdConfig,
     pub pane_scrollback_limit_bytes: usize,
     #[allow(dead_code)] // kept for backward compat; palette.accent is the source of truth
@@ -1595,6 +1655,31 @@ pub struct AppState {
 impl AppState {
     pub(crate) fn mark_session_dirty(&mut self) {
         self.session_dirty = true;
+    }
+
+    /// Look up a configured agent profile by name. Matching is case-insensitive
+    /// and ignores surrounding whitespace so menu labels, API calls, and CLI
+    /// arguments all resolve the same profile.
+    pub(crate) fn agent_profile(&self, name: &str) -> Option<&crate::config::AgentProfileConfig> {
+        let wanted = name.trim();
+        self.agent_profiles
+            .iter()
+            .find(|profile| profile.name.trim().eq_ignore_ascii_case(wanted))
+    }
+
+    /// Resolve a persona name into a launchable command, expanding its harness
+    /// template and reading its prompt file.
+    pub(crate) fn resolve_agent_profile(
+        &self,
+        name: &str,
+    ) -> Result<crate::agent_profile::ResolvedProfile, crate::agent_profile::ProfileError> {
+        let Some(profile) = self.agent_profile(name) else {
+            return Err(crate::agent_profile::ProfileError::UnknownProfile {
+                profile: name.trim().to_string(),
+            });
+        };
+        crate::agent_profile::resolve(profile, &self.agent_harnesses)
+            .map_err(crate::agent_profile::ProfileError::Resolve)
     }
 
     pub(crate) fn remove_alias_shadowed_by_new_pane(&mut self, pane_id: PaneId) {
@@ -1820,6 +1905,10 @@ impl AppState {
             request_complete_onboarding: false,
             name_input: String::new(),
             name_input_replace_on_type: false,
+            pending_agent_profile_name: None,
+            pending_workspace_create_request: None,
+            pending_workspace_profile: None,
+            workspace_profile_chosen: false,
             release_notes: None,
             product_announcement: None,
             keybind_help: KeybindHelpState::default(),
@@ -1900,6 +1989,8 @@ impl AppState {
             kitty_graphics_enabled: false,
             default_shell: String::new(),
             shell_mode: crate::config::ShellModeConfig::Auto,
+            agent_profiles: Vec::new(),
+            agent_harnesses: crate::config::builtin_agent_harnesses(),
             new_terminal_cwd: NewTerminalCwdConfig::Follow,
             pane_scrollback_limit_bytes: crate::config::DEFAULT_SCROLLBACK_LIMIT_BYTES,
             accent: Color::Cyan,
@@ -2277,6 +2368,25 @@ impl AppState {
                         assert_live_pane(source_pane_id, "context menu source pane");
                     }
                 }
+                ContextMenuKind::PaneSplitProfile {
+                    ws_idx,
+                    tab_idx,
+                    pane_id,
+                    ..
+                } => {
+                    assert_tab_index(ws_idx, tab_idx, "context menu split profile tab");
+                    assert!(
+                        self.workspaces[ws_idx].tabs[tab_idx]
+                            .panes
+                            .contains_key(&pane_id),
+                        "context menu split profile references pane {:?} outside workspace {} tab {}",
+                        pane_id,
+                        ws_idx,
+                        tab_idx
+                    );
+                }
+                // Carries no session identity, so there is nothing to validate.
+                ContextMenuKind::NewAgentHarness | ContextMenuKind::NewWorkspaceProfile => {}
             }
         }
     }
@@ -2472,6 +2582,7 @@ mod tests {
             x: 0,
             y: 0,
             list: MenuListState::new(0),
+            dynamic_items: Vec::new(),
         };
 
         assert_eq!(
@@ -2492,6 +2603,7 @@ mod tests {
             x: 0,
             y: 0,
             list: MenuListState::new(0),
+            dynamic_items: Vec::new(),
         };
 
         assert_eq!(
@@ -2512,6 +2624,7 @@ mod tests {
             x: 0,
             y: 0,
             list: MenuListState::new(0),
+            dynamic_items: Vec::new(),
         };
 
         assert_eq!(

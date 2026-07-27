@@ -133,4 +133,45 @@ impl App {
             self.apply_config_from_disk(false);
         }
     }
+
+    /// Persist the given personas as the complete `[[agent_profiles]]` set and
+    /// reload so the change takes effect without a restart.
+    pub(crate) fn save_agent_profiles(
+        &mut self,
+        profiles: Vec<crate::config::AgentProfileConfig>,
+    ) -> bool {
+        let saved = self.update_config_file("agent profiles", |content| {
+            crate::config::replace_agent_profiles(content, &profiles)
+        });
+        if saved {
+            self.apply_config_from_disk(false);
+        }
+        saved
+    }
+
+    /// Create the prompt file for a persona if it does not exist yet, so the
+    /// editor always has something to open.
+    pub(crate) fn ensure_agent_prompt_file(
+        &mut self,
+        profile: &crate::config::AgentProfileConfig,
+    ) -> Option<std::path::PathBuf> {
+        let path = crate::agent_profile::prompt_file_path(profile)?;
+        if path.exists() {
+            return Some(path);
+        }
+        if let Some(parent) = path.parent() {
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                crate::logging::config_write_failed(&path, "agent prompt", &err.to_string());
+                self.state.config_diagnostic = Some(format!("failed to save agent prompt: {err}"));
+                return None;
+            }
+        }
+        let seed = format!("# {}\n\n", profile.name);
+        if let Err(err) = std::fs::write(&path, seed) {
+            crate::logging::config_write_failed(&path, "agent prompt", &err.to_string());
+            self.state.config_diagnostic = Some(format!("failed to save agent prompt: {err}"));
+            return None;
+        }
+        Some(path)
+    }
 }

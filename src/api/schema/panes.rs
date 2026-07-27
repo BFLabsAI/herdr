@@ -23,6 +23,11 @@ pub struct PaneSplitParams {
     pub focus: bool,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub env: HashMap<String, String>,
+    /// Name of an `[[agent_profiles]]` entry to launch in the new pane instead
+    /// of the default shell. The profile supplies the command; `cwd` and `env`
+    /// given here take precedence over the profile's own values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

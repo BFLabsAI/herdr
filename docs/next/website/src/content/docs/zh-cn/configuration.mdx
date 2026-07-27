@@ -79,6 +79,62 @@ new_cwd = "follow"
 
 `new_cwd = "follow"` 保持默认行为，并继承来源窗格或工作区。没有来源工作区时，Herdr 从 `$HOME` 启动。使用 `"home"` 可始终从 `$HOME` 启动，使用 `"current"` 可采用 Herdr 的进程目录，也可以指定 `"~/Projects"` 这样的固定路径。CLI 或 socket API 显式提供的 `--cwd` 值仍然优先。
 
+## 代理配置档
+
+代理配置档是一个**角色（persona）**：拥有系统提示词的具名角色。**运行环境（harness）**则是运行该角色的代理 CLI。分割窗格或创建空间时可以启动角色而不是 shell，因此可以让某个窗格专门承担编排者或审阅者之类的角色。
+
+```toml
+[[agent_profiles]]
+name = "orchestrator"
+harness = "claude"
+prompt_file = "orchestrator.md"
+description = "Plans work and delegates"
+extra_args = ["--model", "opus"]
+cwd = "~/projects/app"
+env = { ORCHESTRATOR = "1" }
+```
+
+`name` 为必填，并且需要 `harness` 或显式的 `command` 之一；两者皆无的配置档会被忽略并给出配置诊断。除非是绝对路径，`prompt_file` 会在 `~/.config/herdr/prompts/` 中解析，并以多段纯文本保存系统提示词。`extra_args` 会追加在运行环境命令之后。`description` 会显示在菜单中名称的旁边。`cwd` 和 `env` 为可选项，应用于启动的窗格。
+
+由于提示词存放在独立文件中，同一个角色无需重写即可指向不同的运行环境，提示词也能像其他文件一样纳入 Git 版本管理。
+
+### 运行环境
+
+运行环境描述如何启动代理 CLI。命令是**模板**而非固定参数，因此无需 Herdr 了解任何细节即可描述任意 CLI：
+
+```toml
+[[agent_harnesses]]
+name = "claude"
+command = ["claude", "--append-system-prompt", "{prompt}"]
+
+[[agent_harnesses]]
+name = "codex"
+command = ["codex", "--config", "instructions={prompt_file}"]
+```
+
+`{prompt}` 展开为提示词正文，`{prompt_file}` 展开为提示词文件路径。这两个占位符同样可用于运行环境的 `env` 值，从而支持从环境变量读取系统提示词的 CLI。展开为空的参数会被丢弃，因此尚未撰写提示词的角色仍可正常启动。
+
+Herdr 内置了 `claude`、`codex`、`gemini` 和 `opencode` 运行环境。声明同名的 `[[agent_harnesses]]` 会替换内置项；使用其他名称则新增一个运行环境。
+
+### 创建与使用角色
+
+侧边栏 `AGENTS` 区块的末尾有一行 `+ new agent`。它会依次询问角色名称和运行的运行环境，然后把配置档写入 `config.toml`、创建提示词文件，并在窗格中用 `$EDITOR` 打开，让你以真正的段落撰写系统提示词。
+
+配置至少一个角色后，窗格右键菜单中的 `Split right` 和 `Split down` 会打开后续菜单，列出 `Normal shell` 以及每个角色，创建空间时也会询问同样的问题。选择 `Normal shell` 的行为与以往完全一致。若未配置任何角色，这两个流程都会跳过菜单。
+
+配置档为实时读取，因此手动编辑的内容也可通过 `herdr server reload-config` 生效，无需重启服务。
+
+角色在 TUI 之外同样可用，这正是编排得以实现的基础。运行在某个窗格中的代理可以打开另一个窗格，甚至整个新空间，运行不同的角色：
+
+```bash
+herdr agent profiles
+herdr agent harnesses
+herdr pane split --current --direction right --profile orchestrator
+herdr workspace create --profile reviewer
+```
+
+关于 `agent.profile.list` 和 `agent.harness.list` 方法，以及 `pane.split` 与 `workspace.create` 的 `profile` 字段，参见 [Socket API](/docs/preview/socket-api/)。
+
 ## Worktree
 
 设置 Herdr 从侧边栏创建 Git worktree 检出时使用的根目录：

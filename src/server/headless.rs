@@ -874,6 +874,7 @@ impl HeadlessServer {
                 focus: true,
                 label,
                 env: Default::default(),
+                profile: None,
             }),
         )
     }

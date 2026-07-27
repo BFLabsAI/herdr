@@ -651,6 +651,40 @@ pub(crate) fn agent_panel_scroll_metrics(app: &AppState, area: Rect) -> crate::p
     }
 }
 
+/// Label of the trailing sidebar affordance that starts a new persona.
+pub(crate) const NEW_AGENT_ROW_LABEL: &str = "+ new agent";
+
+/// Rect of the trailing "+ new agent" row, when the agent panel has room for it
+/// below the live agents. It is an affordance pinned after the entries rather
+/// than a scrollable entry, so it does not affect scroll metrics.
+pub(crate) fn new_agent_row_rect(app: &AppState, area: Rect) -> Option<Rect> {
+    if app.sidebar_collapsed {
+        return None;
+    }
+    let metrics = agent_panel_scroll_metrics(app, area);
+    let body = agent_panel_body_rect(area, should_show_scrollbar(metrics));
+    if body.width == 0 || body.height == 0 {
+        return None;
+    }
+
+    let entries = agent_panel_entries(app);
+    let scroll = app.agent_panel_scroll.min(metrics.max_offset_from_bottom);
+    let mut row_y = body.y;
+    let body_bottom = body.y + body.height;
+    for (index, detail) in entries.iter().enumerate().skip(scroll) {
+        let height = agent_entry_height_in_body(app, detail, body.height);
+        if row_y.saturating_add(height) > body_bottom {
+            break;
+        }
+        row_y = row_y
+            .saturating_add(height)
+            .saturating_add(agent_entry_gap(app, index, entries.len()))
+            .min(body_bottom);
+    }
+
+    (row_y < body_bottom).then(|| Rect::new(body.x, row_y, body.width, 1))
+}
+
 pub(crate) fn agent_panel_scrollbar_rect(app: &AppState, area: Rect) -> Option<Rect> {
     let metrics = agent_panel_scroll_metrics(app, area);
     let body = agent_panel_body_rect(area, true);
@@ -1419,6 +1453,19 @@ fn render_agent_detail(
             .saturating_add(height)
             .saturating_add(agent_entry_gap(app, index, details.len()))
             .min(body_bottom);
+    }
+
+    if let Some(row) = new_agent_row_rect(app, area) {
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    NEW_AGENT_ROW_LABEL,
+                    Style::default().fg(p.overlay0).add_modifier(Modifier::DIM),
+                ),
+            ])),
+            row,
+        );
     }
 
     if let Some(track) = scrollbar_rect {

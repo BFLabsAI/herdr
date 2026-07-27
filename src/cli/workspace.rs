@@ -43,6 +43,7 @@ fn workspace_create(args: &[String]) -> std::io::Result<i32> {
     let mut focus = false;
     let mut label = None;
     let mut env = HashMap::new();
+    let mut profile = None;
 
     let mut index = 0;
     while index < args.len() {
@@ -86,6 +87,18 @@ fn workspace_create(args: &[String]) -> std::io::Result<i32> {
                 env.insert(key, value);
                 index += 2;
             }
+            "--profile" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("missing value for --profile");
+                    return Ok(2);
+                };
+                if value.trim().is_empty() {
+                    eprintln!("--profile requires a non-empty profile name");
+                    return Ok(2);
+                }
+                profile = Some(value.clone());
+                index += 2;
+            }
             other => {
                 eprintln!("unknown option: {other}");
                 return Ok(2);
@@ -98,6 +111,7 @@ fn workspace_create(args: &[String]) -> std::io::Result<i32> {
         focus,
         label,
         env,
+        profile,
     })
 }
 
@@ -240,7 +254,7 @@ fn workspace_close(args: &[String]) -> std::io::Result<i32> {
 fn print_workspace_help() {
     eprintln!("herdr workspace commands:");
     eprintln!("  herdr workspace list");
-    eprintln!("  herdr workspace create [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--focus] [--no-focus]");
+    eprintln!("  herdr workspace create [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--profile NAME] [--focus] [--no-focus]");
     eprintln!("  herdr workspace get <workspace_id>");
     eprintln!("  herdr workspace focus <workspace_id>");
     eprintln!("  herdr workspace rename <workspace_id> <label>");

@@ -79,6 +79,62 @@ new_cwd = "follow"
 
 `new_cwd = "follow"` keeps the default behavior and inherits the source pane or workspace. When there is no source workspace, Herdr starts in `$HOME`. Use `"home"` to always start in `$HOME`, `"current"` to use Herdr's process directory, or a fixed path such as `"~/Projects"`. Explicit `--cwd` values from the CLI or socket API still take precedence.
 
+## Agent profiles
+
+An agent profile is a **persona**: a named role that owns a system prompt. A **harness** is the agent CLI that runs it. Splitting a pane or creating a space can launch a persona instead of a shell, so a pane can be dedicated to a role such as an orchestrator or a reviewer.
+
+```toml
+[[agent_profiles]]
+name = "orchestrator"
+harness = "claude"
+prompt_file = "orchestrator.md"
+description = "Plans work and delegates"
+extra_args = ["--model", "opus"]
+cwd = "~/projects/app"
+env = { ORCHESTRATOR = "1" }
+```
+
+`name` is required, plus either a `harness` or an explicit `command`; a profile with neither is ignored with a config diagnostic. `prompt_file` resolves inside `~/.config/herdr/prompts/` unless it is an absolute path, and holds the system prompt as plain multi-paragraph text. `extra_args` are appended after the harness command. `description` is shown next to the name in the menus. `cwd` and `env` are optional and apply to the launched pane.
+
+Because the prompt lives in its own file, the same persona can be pointed at a different harness without rewriting it, and the prompt can be versioned in Git like any other file.
+
+### Harnesses
+
+A harness describes how to launch an agent CLI. The command is a **template**, not a fixed flag, so any CLI can be described without Herdr knowing anything about it:
+
+```toml
+[[agent_harnesses]]
+name = "claude"
+command = ["claude", "--append-system-prompt", "{prompt}"]
+
+[[agent_harnesses]]
+name = "codex"
+command = ["codex", "--config", "instructions={prompt_file}"]
+```
+
+`{prompt}` expands to the prompt text and `{prompt_file}` to the prompt file path. Both placeholders also work in a harness `env` value, which covers CLIs that read their system prompt from the environment. Arguments that expand to nothing are dropped, so a persona with no prompt written yet still launches.
+
+Herdr ships built-in harnesses for `claude`, `codex`, `gemini` and `opencode`. Declaring `[[agent_harnesses]]` with one of those names replaces the built-in; any other name adds a new harness.
+
+### Creating and using personas
+
+The sidebar `AGENTS` section ends with a `+ new agent` row. It asks for the persona name, then which harness runs it, then writes the profile to `config.toml`, creates the prompt file, and opens it in `$EDITOR` in a pane so you can write the system prompt with real paragraphs.
+
+With at least one persona configured, `Split right` and `Split down` in the pane context menu open a follow-up menu listing `Normal shell` plus every persona, and creating a space asks the same question. Choosing `Normal shell` behaves exactly as before. With no personas configured, both flows skip the menu entirely.
+
+Profiles are read live, so `herdr server reload-config` picks up hand-edited changes without restarting the server.
+
+Personas are also available outside the TUI, which is what makes orchestration possible. An agent running in one pane can open another pane, or a whole new space, running a different persona:
+
+```bash
+herdr agent profiles
+herdr agent harnesses
+herdr pane split --current --direction right --profile orchestrator
+herdr workspace create --profile reviewer
+```
+
+See [Socket API](/docs/preview/socket-api/) for the `agent.profile.list` and `agent.harness.list` methods and the `profile` field on `pane.split` and `workspace.create`.
+
 ## Worktrees
 
 Set the root directory Herdr uses for Git worktree checkouts created from the sidebar:

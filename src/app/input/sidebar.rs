@@ -429,6 +429,18 @@ impl AppState {
             && row < rect.y + rect.height
     }
 
+    /// Whether the point falls on the trailing "+ new agent" sidebar row.
+    pub(super) fn new_agent_row_hit(&self, column: u16, row: u16) -> bool {
+        let area = self.agent_panel_rect();
+        let Some(rect) = crate::ui::new_agent_row_rect(self, area) else {
+            return false;
+        };
+        column >= rect.x
+            && column < rect.x.saturating_add(rect.width)
+            && row >= rect.y
+            && row < rect.y.saturating_add(rect.height)
+    }
+
     pub(super) fn agent_detail_target_at(
         &self,
         row: u16,

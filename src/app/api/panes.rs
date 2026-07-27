@@ -45,15 +45,39 @@ impl App {
         let Some((ws_idx, target_pane_id)) = target else {
             return encode_error(id, "pane_not_found", "pane not found");
         };
-        let extra_env = match super::env::normalize_launch_env(params.env) {
+        // Resolve the requested persona before borrowing the workspace mutably.
+        // An unknown name is an error rather than a silent shell split, so
+        // orchestrators notice typos instead of getting a bare prompt.
+        let profile = match params.profile.as_deref() {
+            Some(name) => match self.state.resolve_agent_profile(name) {
+                Ok(resolved) => Some(resolved),
+                Err(err) => return encode_error(id, err.code(), err.to_string()),
+            },
+            None => None,
+        };
+        // Explicit request env wins over the persona's env.
+        let mut merged_env = profile
+            .as_ref()
+            .map(|profile| profile.env.clone())
+            .unwrap_or_default();
+        merged_env.extend(params.env);
+        let extra_env = match super::env::normalize_launch_env(merged_env) {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
         };
         let (rows, cols) = self.state.estimate_pane_size();
-        let split_cwd = params.cwd.map(std::path::PathBuf::from).or_else(|| {
-            let follow_cwd = self.launch_cwd_for_pane_in_workspace(ws_idx, target_pane_id);
-            Some(self.resolve_new_terminal_cwd(follow_cwd))
-        });
+        let profile_cwd = profile
+            .as_ref()
+            .and_then(|profile| profile.cwd.as_deref())
+            .map(crate::worktree::expand_tilde_absolute_path);
+        let split_cwd = params
+            .cwd
+            .map(std::path::PathBuf::from)
+            .or(profile_cwd)
+            .or_else(|| {
+                let follow_cwd = self.launch_cwd_for_pane_in_workspace(ws_idx, target_pane_id);
+                Some(self.resolve_new_terminal_cwd(follow_cwd))
+            });
         let default_shell = self.state.default_shell.clone();
         let scrollback_limit_bytes = self.state.pane_scrollback_limit_bytes;
         let host_terminal_theme = self.state.host_terminal_theme;
@@ -66,8 +90,33 @@ impl App {
             crate::api::schema::SplitDirection::Down => ratatui::layout::Direction::Vertical,
         };
         let shell_config = crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode);
-        let split_result = match params.ratio {
-            Some(ratio) => ws.split_pane_with_ratio(
+        let split_result = match (profile.as_ref(), params.ratio) {
+            (Some(profile), Some(ratio)) => ws.split_pane_argv_command_with_ratio(
+                target_pane_id,
+                direction,
+                ratio,
+                rows,
+                cols,
+                split_cwd,
+                &profile.argv,
+                extra_env,
+                scrollback_limit_bytes,
+                host_terminal_theme,
+                params.focus,
+            ),
+            (Some(profile), None) => ws.split_pane_argv_command(
+                target_pane_id,
+                direction,
+                rows,
+                cols,
+                split_cwd,
+                &profile.argv,
+                extra_env,
+                scrollback_limit_bytes,
+                host_terminal_theme,
+                params.focus,
+            ),
+            (None, Some(ratio)) => ws.split_pane_with_ratio(
                 target_pane_id,
                 direction,
                 ratio,
@@ -80,7 +129,7 @@ impl App {
                 extra_env,
                 params.focus,
             ),
-            None => ws.split_pane(
+            (None, None) => ws.split_pane(
                 target_pane_id,
                 direction,
                 rows,
@@ -1946,6 +1995,158 @@ mod tests {
     fn metadata_error_code(response: &str) -> String {
         let response: ErrorResponse = serde_json::from_str(response).unwrap();
         response.error.code
+    }
+
+    /// App with one focused workspace, ready for a split through the API.
+    fn app_for_split() -> App {
+        let mut app = app_with_linked_worktree();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app
+    }
+
+    fn split_params_with_profile(profile: Option<&str>) -> PaneSplitParams {
+        PaneSplitParams {
+            workspace_id: None,
+            target_pane_id: None,
+            direction: crate::api::schema::SplitDirection::Right,
+            ratio: None,
+            cwd: None,
+            focus: true,
+            env: Default::default(),
+            profile: profile.map(str::to_string),
+        }
+    }
+
+    #[tokio::test]
+    async fn api_pane_split_rejects_unknown_profile() {
+        let mut app = app_for_split();
+
+        let response = app.handle_pane_split("req".into(), split_params_with_profile(Some("nope")));
+
+        assert_eq!(metadata_error_code(&response), "agent_profile_not_found");
+    }
+
+    #[tokio::test]
+    async fn api_pane_split_launches_configured_profile_command() {
+        let mut app = app_for_split();
+        app.state.agent_profiles = vec![crate::config::AgentProfileConfig {
+            name: "orchestrator".into(),
+            command: vec![
+                "claude".into(),
+                "--append-system-prompt".into(),
+                "Lead".into(),
+            ],
+            description: None,
+            env: Default::default(),
+            cwd: None,
+
+            ..Default::default()
+        }];
+
+        let response = app.handle_pane_split(
+            "req".into(),
+            split_params_with_profile(Some("orchestrator")),
+        );
+
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::PaneInfo { pane } = success.result else {
+            panic!("expected pane info, got {:?}", success.result);
+        };
+        let (ws_idx, pane_id) = app.parse_pane_id(&pane.pane_id).expect("new pane resolves");
+        let terminal_id = app.state.workspaces[ws_idx]
+            .active_tab()
+            .and_then(|tab| tab.terminal_id(pane_id))
+            .expect("terminal for new pane")
+            .clone();
+        assert_eq!(
+            app.state.terminals[&terminal_id].launch_argv,
+            Some(vec![
+                "claude".to_string(),
+                "--append-system-prompt".to_string(),
+                "Lead".to_string(),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn api_pane_split_launches_persona_through_its_harness() {
+        let dir = std::env::temp_dir().join(format!("herdr-split-harness-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let prompt_path = dir.join("orchestrator.md");
+        std::fs::write(&prompt_path, "You coordinate other agents.").unwrap();
+
+        let mut app = app_for_split();
+        app.state.agent_profiles = vec![crate::config::AgentProfileConfig {
+            name: "orchestrator".into(),
+            harness: Some("claude".into()),
+            prompt_file: Some(prompt_path.to_string_lossy().into_owned()),
+            ..Default::default()
+        }];
+
+        let response = app.handle_pane_split(
+            "req".into(),
+            split_params_with_profile(Some("orchestrator")),
+        );
+
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::PaneInfo { pane } = success.result else {
+            panic!("expected pane info, got {:?}", success.result);
+        };
+        let (ws_idx, pane_id) = app.parse_pane_id(&pane.pane_id).expect("new pane resolves");
+        let terminal_id = app.state.workspaces[ws_idx]
+            .active_tab()
+            .and_then(|tab| tab.terminal_id(pane_id))
+            .expect("terminal for new pane")
+            .clone();
+        assert_eq!(
+            app.state.terminals[&terminal_id].launch_argv,
+            Some(vec![
+                "claude".to_string(),
+                "--append-system-prompt".to_string(),
+                "You coordinate other agents.".to_string(),
+            ]),
+            "the harness template should expand with the persona prompt"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn api_pane_split_rejects_persona_with_unknown_harness() {
+        let mut app = app_for_split();
+        app.state.agent_profiles = vec![crate::config::AgentProfileConfig {
+            name: "persona".into(),
+            harness: Some("not-registered".into()),
+            ..Default::default()
+        }];
+
+        let response =
+            app.handle_pane_split("req".into(), split_params_with_profile(Some("persona")));
+
+        assert_eq!(metadata_error_code(&response), "agent_harness_not_found");
+    }
+
+    #[tokio::test]
+    async fn api_pane_split_profile_name_matching_ignores_case() {
+        let mut app = app_for_split();
+        app.state.agent_profiles = vec![crate::config::AgentProfileConfig {
+            name: "Orchestrator".into(),
+            command: vec!["claude".into()],
+            description: None,
+            env: Default::default(),
+            cwd: None,
+
+            ..Default::default()
+        }];
+
+        let response = app.handle_pane_split(
+            "req".into(),
+            split_params_with_profile(Some("orchestrator")),
+        );
+
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert!(matches!(success.result, ResponseResult::PaneInfo { .. }));
     }
 
     #[tokio::test]

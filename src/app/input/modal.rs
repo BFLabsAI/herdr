@@ -766,8 +766,9 @@ pub(super) fn apply_context_menu_action(
     menu: ContextMenuState,
     idx: usize,
 ) {
-    let item = menu.items().get(idx).copied();
-    match (menu.kind, item) {
+    // Owned so the match can move `menu.kind` while still inspecting the label.
+    let item = menu.items().get(idx).map(|item| item.to_string());
+    match (menu.kind, item.as_deref()) {
         (ContextMenuKind::GitWorkspace { ws_idx, .. }, Some("New worktree")) => {
             state.request_new_linked_worktree = Some(ws_idx);
             leave_modal(state);
@@ -1023,6 +1024,7 @@ impl App {
                             focus: true,
                             label,
                             env: Default::default(),
+                            profile: None,
                         },
                     );
                 } else if !self.state.workspaces.is_empty() && !new_name.is_empty() {
@@ -1094,10 +1096,96 @@ impl App {
                     }
                 }
             }
+            // `new_name` keeps the raw input when it trims to nothing, so guard
+            // on the trimmed form rather than treating "   " as a name.
+            Mode::NewAgentProfile if !new_name.trim().is_empty() => {
+                // Naming the persona is only step one; the harness choice
+                // follows in its own menu.
+                cancel_rename_modal(&mut self.state);
+                self.open_new_agent_harness_menu(new_name);
+                return;
+            }
             _ => {}
         }
 
         cancel_rename_modal(&mut self.state);
+    }
+
+    /// Ask what should run in the space being created: a plain shell or one of
+    /// the configured personas.
+    pub(crate) fn open_new_workspace_profile_menu(&mut self, request_id: &'static str) {
+        let mut items = vec![crate::app::state::SPLIT_PROFILE_PLAIN_LABEL.to_string()];
+        items.extend(
+            self.state
+                .agent_profiles
+                .iter()
+                .map(split_profile_menu_label),
+        );
+        self.state.pending_workspace_create_request = Some(request_id);
+        let area = self.state.view.terminal_area;
+        self.state.context_menu = Some(ContextMenuState::with_dynamic_items(
+            ContextMenuKind::NewWorkspaceProfile,
+            area.x + 2,
+            area.y + 2,
+            items,
+        ));
+        self.state.mode = Mode::ContextMenu;
+    }
+
+    /// Start creating a persona by asking for its name.
+    pub(crate) fn open_new_agent_profile_dialog(&mut self) {
+        self.state.creating_new_tab = false;
+        self.state.requested_new_tab_name = None;
+        self.state.pending_workspace_create_cwd = None;
+        self.state.rename_pane_target = None;
+        self.state.pending_agent_profile_name = None;
+        self.state.name_input.clear();
+        self.state.name_input_replace_on_type = false;
+        self.state.mode = Mode::NewAgentProfile;
+    }
+
+    /// Ask which harness should run the persona being created.
+    pub(crate) fn open_new_agent_harness_menu(&mut self, persona: String) {
+        let items: Vec<String> = self
+            .state
+            .agent_harnesses
+            .iter()
+            .map(|harness| harness.name.clone())
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        self.state.pending_agent_profile_name = Some(persona);
+        let area = self.state.view.terminal_area;
+        self.state.context_menu = Some(ContextMenuState::with_dynamic_items(
+            ContextMenuKind::NewAgentHarness,
+            area.x + 2,
+            area.y + 2,
+            items,
+        ));
+        self.state.mode = Mode::ContextMenu;
+    }
+
+    /// Create the persona, write it to config, and open its prompt file so the
+    /// user lands straight in the system prompt.
+    pub(crate) fn create_agent_profile(&mut self, persona: String, harness: String) {
+        let profile = crate::config::AgentProfileConfig {
+            name: persona.clone(),
+            harness: Some(harness),
+            prompt_file: Some(crate::agent_profile::default_prompt_file_name(&persona)),
+            ..Default::default()
+        };
+        let mut profiles = self.state.agent_profiles.clone();
+        // Re-creating an existing persona replaces it rather than duplicating.
+        profiles.retain(|existing| !existing.name.trim().eq_ignore_ascii_case(persona.trim()));
+        profiles.push(profile.clone());
+
+        if !self.save_agent_profiles(profiles) {
+            return;
+        }
+        if let Some(path) = self.ensure_agent_prompt_file(&profile) {
+            self.open_editor_pane_for(&path);
+        }
     }
 
     pub(super) fn apply_rename_mouse_action_via_api(&mut self, action: ModalAction) {
@@ -1194,9 +1282,42 @@ impl App {
         }
     }
 
+    /// Replace the pane menu with the follow-up menu that picks what runs in the
+    /// new pane: a plain shell, or one of the configured agent profiles.
+    pub(crate) fn open_split_profile_menu(
+        &mut self,
+        ws_idx: usize,
+        tab_idx: usize,
+        pane_id: crate::layout::PaneId,
+        direction: crate::api::schema::SplitDirection,
+        x: u16,
+        y: u16,
+    ) {
+        let mut items = vec![crate::app::state::SPLIT_PROFILE_PLAIN_LABEL.to_string()];
+        items.extend(
+            self.state
+                .agent_profiles
+                .iter()
+                .map(split_profile_menu_label),
+        );
+        self.state.context_menu = Some(ContextMenuState::with_dynamic_items(
+            ContextMenuKind::PaneSplitProfile {
+                ws_idx,
+                tab_idx,
+                pane_id,
+                direction,
+            },
+            x,
+            y,
+            items,
+        ));
+        self.state.mode = Mode::ContextMenu;
+    }
+
     pub(crate) fn apply_context_menu_action_via_api(&mut self, menu: ContextMenuState, idx: usize) {
-        let item = menu.items().get(idx).copied();
-        match (menu.kind, item) {
+        // Owned so the match can move `menu.kind` while still inspecting the label.
+        let item = menu.items().get(idx).map(|item| item.to_string());
+        match (menu.kind, item.as_deref()) {
             (ContextMenuKind::GitWorkspace { ws_idx, .. }, Some("New worktree")) => {
                 self.state.request_new_linked_worktree = Some(ws_idx);
                 leave_modal(&mut self.state);
@@ -1315,22 +1436,79 @@ impl App {
             }
             (
                 ContextMenuKind::Pane {
-                    ws_idx, pane_id, ..
+                    ws_idx,
+                    tab_idx,
+                    pane_id,
+                    ..
                 },
-                Some("Split right"),
+                Some(label @ ("Split right" | "Split down")),
             ) => {
-                self.focus_pane_internal_via_api(ws_idx, pane_id);
-                self.split_focused_pane_via_api(crate::api::schema::SplitDirection::Right);
+                let direction = if label == "Split right" {
+                    crate::api::schema::SplitDirection::Right
+                } else {
+                    crate::api::schema::SplitDirection::Down
+                };
+                // With no profiles configured there is nothing to choose, so keep
+                // the original one-click behaviour instead of showing a submenu
+                // with a single entry.
+                if self.state.agent_profiles.is_empty() {
+                    self.focus_pane_internal_via_api(ws_idx, pane_id);
+                    self.split_focused_pane_via_api(direction);
+                    self.state.mode = Mode::Terminal;
+                } else {
+                    self.open_split_profile_menu(
+                        ws_idx, tab_idx, pane_id, direction, menu.x, menu.y,
+                    );
+                }
+            }
+            (ContextMenuKind::NewWorkspaceProfile, Some(label)) => {
+                self.state.pending_workspace_profile =
+                    if label == crate::app::state::SPLIT_PROFILE_PLAIN_LABEL {
+                        None
+                    } else {
+                        self.state
+                            .agent_profiles
+                            .iter()
+                            .find(|profile| split_profile_menu_label(profile) == label)
+                            .map(|profile| profile.name.clone())
+                    };
+                self.state.workspace_profile_chosen = true;
+                let request_id = self
+                    .state
+                    .pending_workspace_create_request
+                    .take()
+                    .unwrap_or("tui.workspace.create");
+                self.finish_tui_workspace_create(request_id);
+            }
+            (ContextMenuKind::NewAgentHarness, Some(harness)) => {
+                let harness = harness.to_string();
+                if let Some(persona) = self.state.pending_agent_profile_name.take() {
+                    self.create_agent_profile(persona, harness);
+                }
                 self.state.mode = Mode::Terminal;
             }
             (
-                ContextMenuKind::Pane {
-                    ws_idx, pane_id, ..
+                ContextMenuKind::PaneSplitProfile {
+                    ws_idx,
+                    pane_id,
+                    direction,
+                    ..
                 },
-                Some("Split down"),
+                Some(label),
             ) => {
+                let profile = if label == crate::app::state::SPLIT_PROFILE_PLAIN_LABEL {
+                    None
+                } else {
+                    // Menu labels may carry a description suffix, so resolve the
+                    // entry back to a real profile name before calling the API.
+                    self.state
+                        .agent_profiles
+                        .iter()
+                        .find(|profile| split_profile_menu_label(profile) == label)
+                        .map(|profile| profile.name.clone())
+                };
                 self.focus_pane_internal_via_api(ws_idx, pane_id);
-                self.split_focused_pane_via_api(crate::api::schema::SplitDirection::Down);
+                self.split_focused_pane_with_profile_via_api(direction, profile);
                 self.state.mode = Mode::Terminal;
             }
             (
@@ -1360,6 +1538,16 @@ impl App {
             }
             _ => leave_modal(&mut self.state),
         }
+    }
+}
+
+/// Menu label for a profile: its name, plus the description when one is set.
+pub(crate) fn split_profile_menu_label(profile: &crate::config::AgentProfileConfig) -> String {
+    match profile.description.as_deref().map(str::trim) {
+        Some(description) if !description.is_empty() => {
+            format!("{} - {}", profile.name, description)
+        }
+        _ => profile.name.clone(),
     }
 }
 
@@ -2165,6 +2353,7 @@ mod tests {
             x: 0,
             y: 0,
             list: MenuListState::new(0),
+            dynamic_items: Vec::new(),
         };
         let mut terminal_runtimes = crate::terminal::TerminalRuntimeRegistry::new();
 
@@ -2210,6 +2399,7 @@ mod tests {
             x: 0,
             y: 0,
             list: MenuListState::new(0),
+            dynamic_items: Vec::new(),
         };
         let idx = menu
             .items()
@@ -2223,6 +2413,259 @@ mod tests {
         assert_eq!(state.selected, 0);
         assert_eq!(state.mode, Mode::ConfirmClose);
         assert_eq!(state.workspaces.len(), 2);
+    }
+
+    fn test_profile(name: &str, description: Option<&str>) -> crate::config::AgentProfileConfig {
+        crate::config::AgentProfileConfig {
+            name: name.to_string(),
+            command: vec!["claude".to_string()],
+            description: description.map(str::to_string),
+            env: Default::default(),
+            cwd: None,
+
+            ..Default::default()
+        }
+    }
+
+    /// Build an app with one pane and a pane context menu open on it.
+    fn app_with_pane_context_menu(
+        profiles: Vec<crate::config::AgentProfileConfig>,
+    ) -> (App, ContextMenuState) {
+        let mut app = app_with_test_workspaces(&["main"]);
+        app.state.agent_profiles = profiles;
+        app.state.mode = Mode::ContextMenu;
+        let pane_id = app.state.workspaces[0]
+            .focused_pane_id()
+            .expect("focused pane");
+        let menu = ContextMenuState {
+            kind: ContextMenuKind::Pane {
+                ws_idx: 0,
+                tab_idx: 0,
+                pane_id,
+                source_pane_id: None,
+                has_manual_label: false,
+            },
+            x: 3,
+            y: 4,
+            list: MenuListState::new(0),
+            dynamic_items: Vec::new(),
+        };
+        (app, menu)
+    }
+
+    fn menu_item_index(menu: &ContextMenuState, label: &str) -> usize {
+        menu.items()
+            .iter()
+            .position(|item| *item == label)
+            .unwrap_or_else(|| panic!("menu item {label:?} not found"))
+    }
+
+    #[test]
+    fn new_agent_dialog_then_harness_menu_lists_registered_harnesses() {
+        let mut app = app_with_test_workspaces(&["main"]);
+
+        app.open_new_agent_profile_dialog();
+        assert_eq!(app.state.mode, Mode::NewAgentProfile);
+
+        app.state.name_input = "orquestrador".into();
+        app.save_rename_modal_via_api();
+
+        assert_eq!(app.state.mode, Mode::ContextMenu);
+        assert_eq!(
+            app.state.pending_agent_profile_name.as_deref(),
+            Some("orquestrador")
+        );
+        let menu = app.state.context_menu.as_ref().expect("harness menu");
+        assert!(matches!(menu.kind, ContextMenuKind::NewAgentHarness));
+        // Built-in harnesses are offered without any config.
+        assert!(menu.items().contains(&"claude"));
+        assert!(menu.items().contains(&"codex"));
+    }
+
+    #[tokio::test]
+    async fn creating_a_space_offers_the_persona_choice_first() {
+        let mut app = app_with_test_workspaces(&["main"]);
+        app.state.agent_profiles = vec![test_profile("orquestrador", None)];
+
+        app.begin_tui_workspace_create("test.workspace.create");
+
+        assert_eq!(app.state.mode, Mode::ContextMenu);
+        let menu = app.state.context_menu.as_ref().expect("persona menu");
+        assert!(matches!(menu.kind, ContextMenuKind::NewWorkspaceProfile));
+        assert_eq!(menu.items(), vec!["Normal shell", "orquestrador"]);
+    }
+
+    #[tokio::test]
+    async fn creating_a_space_without_personas_skips_the_menu() {
+        let mut app = app_with_test_workspaces(&["main"]);
+        let before = app.state.workspaces.len();
+
+        app.begin_tui_workspace_create("test.workspace.create");
+
+        assert!(app.state.context_menu.is_none());
+        assert!(app.state.workspaces.len() > before, "space was created");
+    }
+
+    #[tokio::test]
+    async fn choosing_a_persona_for_a_space_creates_it_with_that_persona() {
+        let mut app = app_with_test_workspaces(&["main"]);
+        let mut persona = test_profile("orquestrador", None);
+        persona.harness = None;
+        persona.command = vec!["claude".into(), "--append-system-prompt".into()];
+        app.state.agent_profiles = vec![persona];
+        app.begin_tui_workspace_create("test.workspace.create");
+
+        let menu = app.state.context_menu.take().expect("persona menu");
+        let idx = menu_item_index(&menu, "orquestrador");
+        app.apply_context_menu_action_via_api(menu, idx);
+
+        let created = app.state.workspaces.last().expect("new space");
+        let terminal_id = created.tabs[0]
+            .terminal_id(created.tabs[0].root_pane)
+            .expect("root terminal")
+            .clone();
+        assert_eq!(
+            app.state.terminals[&terminal_id].launch_argv,
+            Some(vec![
+                "claude".to_string(),
+                "--append-system-prompt".to_string()
+            ]),
+            "the new space should run the persona command"
+        );
+        assert!(!app.state.workspace_profile_chosen, "choice is consumed");
+    }
+
+    #[test]
+    fn new_agent_dialog_ignores_an_empty_name() {
+        let mut app = app_with_test_workspaces(&["main"]);
+        app.open_new_agent_profile_dialog();
+
+        app.state.name_input = "   ".into();
+        app.save_rename_modal_via_api();
+
+        assert!(app.state.context_menu.is_none());
+        assert!(app.state.pending_agent_profile_name.is_none());
+    }
+
+    #[tokio::test]
+    async fn split_right_without_profiles_splits_immediately() {
+        let (mut app, menu) = app_with_pane_context_menu(Vec::new());
+        let idx = menu_item_index(&menu, "Split right");
+
+        app.apply_context_menu_action_via_api(menu, idx);
+
+        assert_eq!(app.state.mode, Mode::Terminal);
+        assert!(
+            app.state.context_menu.is_none(),
+            "no submenu should open when no profiles are configured"
+        );
+    }
+
+    #[test]
+    fn split_right_with_profiles_opens_profile_submenu() {
+        let (mut app, menu) = app_with_pane_context_menu(vec![
+            test_profile("orchestrator", Some("Plans work")),
+            test_profile("reviewer", None),
+        ]);
+        let idx = menu_item_index(&menu, "Split right");
+        let (menu_x, menu_y) = (menu.x, menu.y);
+
+        app.apply_context_menu_action_via_api(menu, idx);
+
+        assert_eq!(app.state.mode, Mode::ContextMenu);
+        let submenu = app.state.context_menu.as_ref().expect("submenu opened");
+        assert!(matches!(
+            submenu.kind,
+            ContextMenuKind::PaneSplitProfile {
+                direction: crate::api::schema::SplitDirection::Right,
+                ..
+            }
+        ));
+        assert_eq!(
+            submenu.items(),
+            vec!["Normal shell", "orchestrator - Plans work", "reviewer"]
+        );
+        // The submenu replaces the pane menu in place.
+        assert_eq!((submenu.x, submenu.y), (menu_x, menu_y));
+        app.state.assert_invariants_for_test();
+    }
+
+    #[test]
+    fn split_down_with_profiles_keeps_the_chosen_direction() {
+        let (mut app, menu) = app_with_pane_context_menu(vec![test_profile("orchestrator", None)]);
+        let idx = menu_item_index(&menu, "Split down");
+
+        app.apply_context_menu_action_via_api(menu, idx);
+
+        let submenu = app.state.context_menu.as_ref().expect("submenu opened");
+        assert!(matches!(
+            submenu.kind,
+            ContextMenuKind::PaneSplitProfile {
+                direction: crate::api::schema::SplitDirection::Down,
+                ..
+            }
+        ));
+    }
+
+    /// argv recorded for the most recently created terminal.
+    fn newest_launch_argv(app: &App) -> Option<Vec<String>> {
+        let pane_ids: Vec<_> = app.state.workspaces[0].tabs[0]
+            .layout
+            .pane_ids()
+            .into_iter()
+            .collect();
+        let newest = pane_ids.last().copied()?;
+        let terminal_id = app.state.workspaces[0].tabs[0].terminal_id(newest)?;
+        app.state.terminals.get(terminal_id)?.launch_argv.clone()
+    }
+
+    #[tokio::test]
+    async fn choosing_a_profile_from_the_submenu_launches_the_profile_command() {
+        let mut profile = test_profile("orchestrator", Some("Plans work"));
+        profile.command = vec![
+            "claude".to_string(),
+            "--append-system-prompt".to_string(),
+            "You coordinate other agents.".to_string(),
+        ];
+        let (mut app, menu) = app_with_pane_context_menu(vec![profile]);
+        let idx = menu_item_index(&menu, "Split right");
+        app.apply_context_menu_action_via_api(menu, idx);
+
+        let submenu = app.state.context_menu.take().expect("submenu opened");
+        let profile_idx = menu_item_index(&submenu, "orchestrator - Plans work");
+        app.apply_context_menu_action_via_api(submenu, profile_idx);
+
+        assert_eq!(app.state.mode, Mode::Terminal);
+        assert!(app.state.context_menu.is_none());
+        assert_eq!(
+            newest_launch_argv(&app),
+            Some(vec![
+                "claude".to_string(),
+                "--append-system-prompt".to_string(),
+                "You coordinate other agents.".to_string(),
+            ]),
+            "the new pane should run the profile command"
+        );
+        app.state.assert_invariants_for_test();
+    }
+
+    #[tokio::test]
+    async fn choosing_normal_shell_from_the_submenu_splits_without_a_profile() {
+        let (mut app, menu) = app_with_pane_context_menu(vec![test_profile("orchestrator", None)]);
+        let idx = menu_item_index(&menu, "Split right");
+        app.apply_context_menu_action_via_api(menu, idx);
+
+        let submenu = app.state.context_menu.take().expect("submenu opened");
+        let plain_idx = menu_item_index(&submenu, crate::app::state::SPLIT_PROFILE_PLAIN_LABEL);
+        app.apply_context_menu_action_via_api(submenu, plain_idx);
+
+        assert_eq!(app.state.mode, Mode::Terminal);
+        assert!(app.state.context_menu.is_none());
+        assert_eq!(
+            newest_launch_argv(&app),
+            None,
+            "the plain entry should launch a shell, not a profile command"
+        );
     }
 
     #[test]
@@ -2241,6 +2684,7 @@ mod tests {
             x: 0,
             y: 0,
             list: MenuListState::new(0),
+            dynamic_items: Vec::new(),
         };
         let idx = menu
             .items()
@@ -2275,6 +2719,7 @@ mod tests {
             x: 0,
             y: 0,
             list: MenuListState::new(0),
+            dynamic_items: Vec::new(),
         };
         let close_idx = menu
             .items()
