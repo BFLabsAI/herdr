@@ -114,9 +114,11 @@ command = ["codex", "--config", "instructions={prompt_file}"]
 
 `{prompt}` expands to the prompt text and `{prompt_file}` to the prompt file path. Both placeholders also work in a harness `env` value, which covers CLIs that read their system prompt from the environment. Arguments that expand to nothing are dropped, so a persona with no prompt written yet still launches.
 
-Herdr ships built-in harnesses for `claude`, `claude-append`, `codex`, `gemini` and `opencode`. Declaring `[[agent_harnesses]]` with one of those names replaces the built-in; any other name adds a new harness.
+Herdr ships built-in harnesses for `claude`, `claude-replace`, `codex` and `gemini`. Declaring `[[agent_harnesses]]` with one of those names replaces the built-in; any other name adds a new harness.
 
-The defaults **replace** the CLI's own system prompt, so the persona defines the agent it runs as. `claude-append` is the exception: it appends to Claude Code's instructions instead of replacing them, which keeps Claude Code's own coding-agent behaviour and layers the persona on top. Use `claude` when the persona should be the agent, and `claude-append` when it should only add to it.
+A persona **adds to** the CLI's own system prompt rather than replacing it. That prompt is what makes the CLI a working coding agent — tool use, editing rules, safety — so dropping it would leave a model with tools but no instructions for them. Because the CLI's own identity stays in place, an agent asked "who are you" still answers as itself unless the persona prompt says otherwise; state the identity in the prompt if you want it echoed back.
+
+`claude-replace` is the opt-in variant that replaces Claude Code's system prompt entirely, for personas that really should stand alone.
 
 ### Creating and using personas
 

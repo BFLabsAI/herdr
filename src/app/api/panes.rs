@@ -2234,7 +2234,7 @@ mod tests {
             name: "orchestrator".into(),
             command: vec![
                 "claude".into(),
-                "--system-prompt".into(),
+                "--append-system-prompt".into(),
                 "Lead".into(),
             ],
             description: None,
@@ -2263,7 +2263,7 @@ mod tests {
             app.state.terminals[&terminal_id].launch_argv,
             Some(vec![
                 "claude".to_string(),
-                "--system-prompt".to_string(),
+                "--append-system-prompt".to_string(),
                 "Lead".to_string(),
             ])
         );
@@ -2304,7 +2304,7 @@ mod tests {
             app.state.terminals[&terminal_id].launch_argv,
             Some(vec![
                 "claude".to_string(),
-                "--system-prompt".to_string(),
+                "--append-system-prompt".to_string(),
                 "You coordinate other agents.".to_string(),
             ]),
             "the harness template should expand with the persona prompt"

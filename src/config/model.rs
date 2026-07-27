@@ -821,21 +821,18 @@ pub fn builtin_agent_harnesses() -> Vec<AgentHarnessConfig> {
         env: std::collections::HashMap::new(),
     };
     vec![
-        // Every default replaces the CLI's own system prompt so a persona
-        // actually defines the agent it runs as. `claude-append` is the
-        // additive variant, which keeps Claude Code's own instructions and
-        // layers the persona on top of them.
-        harness("claude", &["claude", "--system-prompt", "{prompt}"]),
-        harness(
-            "claude-append",
-            &["claude", "--append-system-prompt", "{prompt}"],
-        ),
+        // A persona layers on top of the CLI's own system prompt rather than
+        // replacing it: the CLI's prompt is what makes it a working coding
+        // agent (tool use, editing rules, safety), and dropping it would leave
+        // a model with tools but no instructions for them.
+        harness("claude", &["claude", "--append-system-prompt", "{prompt}"]),
+        // Opt-in variant for personas that really should stand alone.
+        harness("claude-replace", &["claude", "--system-prompt", "{prompt}"]),
         harness(
             "codex",
             &["codex", "--config", "instructions={prompt_file}"],
         ),
         harness("gemini", &["gemini", "--system-prompt", "{prompt}"]),
-        harness("opencode", &["opencode", "--prompt", "{prompt}"]),
     ]
 }
 

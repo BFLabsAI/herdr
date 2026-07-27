@@ -114,9 +114,11 @@ command = ["codex", "--config", "instructions={prompt_file}"]
 
 `{prompt}` 展开为提示词正文，`{prompt_file}` 展开为提示词文件路径。这两个占位符同样可用于运行环境的 `env` 值，从而支持从环境变量读取系统提示词的 CLI。展开为空的参数会被丢弃，因此尚未撰写提示词的角色仍可正常启动。
 
-Herdr 内置了 `claude`、`claude-append`、`codex`、`gemini` 和 `opencode` 运行环境。声明同名的 `[[agent_harnesses]]` 会替换内置项；使用其他名称则新增一个运行环境。
+Herdr 内置了 `claude`、`claude-replace`、`codex` 和 `gemini` 运行环境。声明同名的 `[[agent_harnesses]]` 会替换内置项；使用其他名称则新增一个运行环境。
 
-默认运行环境会**替换** CLI 自身的系统提示词，因此角色定义了它所运行的代理本身。`claude-append` 是例外：它在 Claude Code 的指令之后追加而非替换，从而保留 Claude Code 原有的编码代理行为，并在其上叠加角色。希望角色即代理本身时使用 `claude`；只想在原有行为上追加时使用 `claude-append`。
+角色是在 CLI 自身的系统提示词之上**追加**，而不是替换它。正是那段提示词让 CLI 成为可用的编码代理（工具调用、编辑规则、安全约束），丢掉它就只剩下有工具却没有使用说明的模型。由于 CLI 自身的身份仍然存在，被问到“你是谁”时它仍会以自身身份回答，除非角色提示词另有说明；希望它报出角色名，就在提示词里写明。
+
+`claude-replace` 是可选变体，会完全替换 Claude Code 的系统提示词，适用于确实应当独立成立的角色。
 
 ### 创建与使用角色
 

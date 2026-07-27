@@ -352,7 +352,7 @@ mod tests {
             resolved.argv,
             vec![
                 "claude".to_string(),
-                "--system-prompt".to_string(),
+                "--append-system-prompt".to_string(),
                 "You coordinate other agents.".to_string(),
             ]
         );
@@ -388,7 +388,7 @@ mod tests {
         let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
 
         // The empty prompt argument is dropped rather than passed as "".
-        assert_eq!(resolved.argv, vec!["claude", "--system-prompt"]);
+        assert_eq!(resolved.argv, vec!["claude", "--append-system-prompt"]);
     }
 
     #[test]
@@ -401,12 +401,12 @@ mod tests {
 
         assert_eq!(
             resolved.argv,
-            vec!["claude", "--system-prompt", "--model", "opus"]
+            vec!["claude", "--append-system-prompt", "--model", "opus"]
         );
     }
 
     #[test]
-    fn the_default_claude_harness_replaces_the_system_prompt() {
+    fn the_default_claude_harness_appends_to_the_cli_system_prompt() {
         let (dir, prompt_path) = scratch_prompt("claude-default", "Voce e o orquestrador.");
         let mut profile = profile("orquestrador");
         profile.harness = Some("claude".into());
@@ -414,13 +414,13 @@ mod tests {
 
         let resolved = resolve(&profile, &merge_harnesses(&[])).unwrap();
 
-        // --append-system-prompt would leave Claude Code's own identity in
-        // charge, so the persona would not actually define the agent.
+        // Replacing would drop Claude Code's own coding-agent instructions,
+        // leaving a model with tools but nothing telling it how to use them.
         assert_eq!(
             resolved.argv,
             vec![
                 "claude".to_string(),
-                "--system-prompt".to_string(),
+                "--append-system-prompt".to_string(),
                 "Voce e o orquestrador.".to_string(),
             ]
         );
@@ -428,12 +428,12 @@ mod tests {
     }
 
     #[test]
-    fn claude_append_is_available_for_layering_onto_claude_code() {
+    fn claude_replace_is_available_for_standalone_personas() {
         let merged = merge_harnesses(&[]);
 
-        let harness = find_harness(&merged, "claude-append").expect("append variant");
+        let harness = find_harness(&merged, "claude-replace").expect("replace variant");
 
-        assert_eq!(harness.command[1], "--append-system-prompt");
+        assert_eq!(harness.command[1], "--system-prompt");
     }
 
     #[test]
