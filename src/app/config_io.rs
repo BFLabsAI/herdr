@@ -149,6 +149,20 @@ impl App {
         saved
     }
 
+    /// Persist the user-declared harnesses and reload.
+    pub(crate) fn save_agent_harnesses(
+        &mut self,
+        harnesses: Vec<crate::config::AgentHarnessConfig>,
+    ) -> bool {
+        let saved = self.update_config_file("agent harnesses", |content| {
+            crate::config::replace_agent_harnesses(content, &harnesses)
+        });
+        if saved {
+            self.apply_config_from_disk(false);
+        }
+        saved
+    }
+
     /// Create the prompt file for a persona if it does not exist yet, so the
     /// editor always has something to open.
     pub(crate) fn ensure_agent_prompt_file(

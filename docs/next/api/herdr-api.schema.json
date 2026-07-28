@@ -1189,6 +1189,61 @@
     },
     "request": {
       "$defs": {
+        "AgentHarnessDeleteParams": {
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "AgentHarnessImportAliasesParams": {
+          "properties": {
+            "names": {
+              "description": "Only import these alias names. Empty imports every alias found.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "path": {
+              "description": "Shell rc file to read. Defaults to the user's `.bashrc`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "AgentHarnessSaveParams": {
+          "properties": {
+            "command": {
+              "description": "Full argv template. Use `{prompt}` or `{prompt_file}` to receive the\npersona prompt.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "env": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "command"
+          ],
+          "type": "object"
+        },
         "AgentProfileCreateParams": {
           "properties": {
             "cwd": {
@@ -5183,6 +5238,54 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/AgentProfileDeleteParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.harness.save",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHarnessSaveParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.harness.delete",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHarnessDeleteParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.harness.import_aliases",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentHarnessImportAliasesParams"
             }
           },
           "required": [

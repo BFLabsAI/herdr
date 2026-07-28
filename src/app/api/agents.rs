@@ -270,6 +270,171 @@ impl App {
         encode_success(id, ResponseResult::Ok {})
     }
 
+    /// Persist the configured harnesses and reload so the change takes effect.
+    ///
+    /// Only user-declared harnesses are written; the built-ins stay implicit so
+    /// a config file does not fill up with defaults the user never touched.
+    fn save_configured_harnesses(
+        &mut self,
+        harnesses: Vec<crate::config::AgentHarnessConfig>,
+    ) -> bool {
+        let builtin = crate::config::builtin_agent_harnesses();
+        let configured: Vec<_> = harnesses
+            .into_iter()
+            .filter(|harness| {
+                !builtin.iter().any(|default| {
+                    default.name.eq_ignore_ascii_case(harness.name.trim())
+                        && default.command == harness.command
+                        && default.env == harness.env
+                })
+            })
+            .collect();
+        self.save_agent_harnesses(configured)
+    }
+
+    pub(super) fn handle_agent_harness_save(
+        &mut self,
+        id: String,
+        params: crate::api::schema::AgentHarnessSaveParams,
+    ) -> String {
+        let name = params.name.trim().to_string();
+        if name.is_empty() {
+            return encode_error(
+                id,
+                "invalid_agent_harness",
+                "harness name must not be empty",
+            );
+        }
+        if !params.command.iter().any(|arg| !arg.trim().is_empty()) {
+            return encode_error(
+                id,
+                "invalid_agent_harness",
+                "harness command must not be empty",
+            );
+        }
+
+        let harness = crate::config::AgentHarnessConfig {
+            name: name.clone(),
+            command: params.command,
+            env: params.env,
+        };
+        let mut harnesses = self.state.agent_harnesses.clone();
+        match harnesses
+            .iter_mut()
+            .find(|existing| existing.name.trim().eq_ignore_ascii_case(&name))
+        {
+            Some(existing) => *existing = harness,
+            None => harnesses.push(harness),
+        }
+        if !self.save_configured_harnesses(harnesses) {
+            return encode_error(
+                id,
+                "agent_harness_save_failed",
+                "could not save agent harness",
+            );
+        }
+        self.handle_agent_harness_list(id)
+    }
+
+    pub(super) fn handle_agent_harness_delete(
+        &mut self,
+        id: String,
+        params: crate::api::schema::AgentHarnessDeleteParams,
+    ) -> String {
+        let name = params.name.trim().to_string();
+        if crate::agent_profile::find_harness(&self.state.agent_harnesses, &name).is_none() {
+            return encode_error(
+                id,
+                "agent_harness_not_found",
+                format!("no agent harness named {name:?}"),
+            );
+        }
+        // Refuse while a persona still points at it, rather than leaving that
+        // persona unlaunchable.
+        if let Some(user) = self.state.agent_profiles.iter().find(|profile| {
+            profile
+                .harness
+                .as_deref()
+                .is_some_and(|harness| harness.trim().eq_ignore_ascii_case(&name))
+        }) {
+            return encode_error(
+                id,
+                "agent_harness_in_use",
+                format!("persona {:?} still uses harness {name:?}", user.name),
+            );
+        }
+
+        let mut harnesses = self.state.agent_harnesses.clone();
+        harnesses.retain(|harness| !harness.name.trim().eq_ignore_ascii_case(&name));
+        if !self.save_configured_harnesses(harnesses) {
+            return encode_error(
+                id,
+                "agent_harness_save_failed",
+                "could not save agent harness",
+            );
+        }
+        self.handle_agent_harness_list(id)
+    }
+
+    pub(super) fn handle_agent_harness_import_aliases(
+        &mut self,
+        id: String,
+        params: crate::api::schema::AgentHarnessImportAliasesParams,
+    ) -> String {
+        let path = match params.path {
+            Some(path) => crate::worktree::expand_tilde_path(&path),
+            None => match std::env::var_os("HOME") {
+                Some(home) => std::path::PathBuf::from(home).join(".bashrc"),
+                None => return encode_error(id, "invalid_request", "could not locate HOME"),
+            },
+        };
+        let contents = match std::fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(err) => {
+                return encode_error(
+                    id,
+                    "alias_file_unreadable",
+                    format!("could not read {}: {err}", path.display()),
+                )
+            }
+        };
+
+        let wanted: Vec<String> = params
+            .names
+            .iter()
+            .map(|name| name.trim().to_lowercase())
+            .collect();
+        let mut harnesses = self.state.agent_harnesses.clone();
+        for alias in crate::agent_profile::parse_shell_aliases(&contents) {
+            if !wanted.is_empty() && !wanted.contains(&alias.name.to_lowercase()) {
+                continue;
+            }
+            let harness = crate::config::AgentHarnessConfig {
+                name: alias.name.clone(),
+                // An alias has no prompt placeholder; borrow one from the CLI it
+                // wraps so the persona prompt is not silently dropped.
+                command: crate::agent_profile::attach_prompt_arguments(&alias.command),
+                env: alias.env.into_iter().collect(),
+            };
+            match harnesses
+                .iter_mut()
+                .find(|existing| existing.name.eq_ignore_ascii_case(&alias.name))
+            {
+                Some(existing) => *existing = harness,
+                None => harnesses.push(harness),
+            }
+        }
+
+        if !self.save_configured_harnesses(harnesses) {
+            return encode_error(
+                id,
+                "agent_harness_save_failed",
+                "could not save agent harness",
+            );
+        }
+        self.handle_agent_harness_list(id)
+    }
+
     pub(super) fn handle_agent_harness_list(&mut self, id: String) -> String {
         // Harness env values can hold credentials, so only names are reported.
         let harnesses = self

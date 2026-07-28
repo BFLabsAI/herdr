@@ -701,6 +701,50 @@ fn render_agent_profile_block(profile: &super::model::AgentProfileConfig) -> Str
     block
 }
 
+/// Serialize one harness as an `[[agent_harnesses]]` block.
+fn render_agent_harness_block(harness: &super::model::AgentHarnessConfig) -> String {
+    fn quote(value: &str) -> String {
+        let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    }
+
+    let mut block = String::from("[[agent_harnesses]]\n");
+    block.push_str(&format!("name = {}\n", quote(&harness.name)));
+    let items: Vec<String> = harness.command.iter().map(|arg| quote(arg)).collect();
+    block.push_str(&format!("command = [{}]\n", items.join(", ")));
+    if !harness.env.is_empty() {
+        let mut keys: Vec<&String> = harness.env.keys().collect();
+        keys.sort();
+        let pairs: Vec<String> = keys
+            .iter()
+            .filter_map(|key| {
+                harness
+                    .env
+                    .get(*key)
+                    .map(|value| format!("{} = {}", key, quote(value)))
+            })
+            .collect();
+        block.push_str(&format!("env = {{ {} }}\n", pairs.join(", ")));
+    }
+    block
+}
+
+/// Replace every `[[agent_harnesses]]` block with the given harnesses.
+///
+/// Same contract as [`replace_agent_profiles`]: everything outside those blocks
+/// is kept verbatim, and comments written inside them are not preserved.
+pub fn replace_agent_harnesses(
+    content: &str,
+    harnesses: &[super::model::AgentHarnessConfig],
+) -> String {
+    replace_table_array(
+        content,
+        "agent_harnesses",
+        harnesses,
+        render_agent_harness_block,
+    )
+}
+
 /// Replace every `[[agent_profiles]]` block with the given personas, leaving
 /// the rest of the file untouched.
 ///
@@ -711,42 +755,59 @@ pub fn replace_agent_profiles(
     content: &str,
     profiles: &[super::model::AgentProfileConfig],
 ) -> String {
+    replace_table_array(
+        content,
+        "agent_profiles",
+        profiles,
+        render_agent_profile_block,
+    )
+}
+
+/// Rewrite every `[[name]]` block in `content` from `items`.
+///
+/// Lines outside those blocks are kept verbatim, and the rewritten blocks land
+/// where the first one used to be so a hand-ordered config keeps its shape.
+fn replace_table_array<T>(
+    content: &str,
+    name: &str,
+    items: &[T],
+    render: impl Fn(&T) -> String,
+) -> String {
+    let header = format!("[[{name}]]");
     let mut kept: Vec<String> = Vec::new();
-    let mut in_profile_block = false;
+    let mut in_block = false;
     let mut first_block_index = None;
 
     for line in content.lines() {
         let trimmed = line.trim();
-        if trimmed == "[[agent_profiles]]" {
+        if trimmed == header {
             if first_block_index.is_none() {
                 first_block_index = Some(kept.len());
             }
-            in_profile_block = true;
+            in_block = true;
             continue;
         }
         // Any other table header ends the block we were skipping.
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_profile_block = false;
+            in_block = false;
         }
-        if in_profile_block {
+        if in_block {
             continue;
         }
         kept.push(line.to_string());
     }
 
     let mut rendered = String::new();
-    for profile in profiles {
+    for item in items {
         if !rendered.is_empty() {
             rendered.push('\n');
         }
-        rendered.push_str(&render_agent_profile_block(profile));
+        rendered.push_str(&render(item));
     }
 
-    // Re-insert where the profiles already were, so a hand-ordered config keeps
-    // its shape; otherwise append at the end.
-    let insert_at = first_block_index.unwrap_or(kept.len());
-    let head = kept[..insert_at.min(kept.len())].join("\n");
-    let tail = kept[insert_at.min(kept.len())..].join("\n");
+    let insert_at = first_block_index.unwrap_or(kept.len()).min(kept.len());
+    let head = kept[..insert_at].join("\n");
+    let tail = kept[insert_at..].join("\n");
 
     let mut result = String::new();
     let head_trimmed = head.trim_end();
@@ -766,11 +827,7 @@ pub fn replace_agent_profiles(
         result.push_str(tail_trimmed);
         result.push('\n');
     }
-    if result.is_empty() {
-        String::new()
-    } else {
-        result
-    }
+    result
 }
 
 pub fn remove_keybinding_config_sections(content: &str) -> (String, bool) {

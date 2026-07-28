@@ -19,6 +19,9 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         "profile-create" => agent_profile_create(&args[1..]),
         "profile-update" => agent_profile_update(&args[1..]),
         "profile-delete" => agent_profile_delete(&args[1..]),
+        "harness-save" => agent_harness_save(&args[1..]),
+        "harness-delete" => agent_harness_delete(&args[1..]),
+        "harness-import-aliases" => agent_harness_import_aliases(&args[1..]),
         "get" => agent_get(&args[1..]),
         "read" => agent_read(&args[1..]),
         "send-keys" => agent_send_keys(&args[1..]),
@@ -536,6 +539,99 @@ fn agent_profile_delete(args: &[String]) -> std::io::Result<i32> {
     })?)
 }
 
+fn agent_harness_save(args: &[String]) -> std::io::Result<i32> {
+    let Some(name) = args.first().filter(|name| !name.starts_with("--")) else {
+        eprintln!("usage: herdr agent harness-save <name> --command '<cmd> {{prompt}}' [--env KEY=VALUE]...");
+        return Ok(2);
+    };
+    let mut command = None;
+    let mut env = std::collections::HashMap::new();
+    let mut index = 1;
+    while index < args.len() {
+        let Some(value) = args.get(index + 1) else {
+            eprintln!("missing value for {}", args[index]);
+            return Ok(2);
+        };
+        match args[index].as_str() {
+            "--command" => command = Some(crate::agent_profile::split_shell_words(value)),
+            "--env" => match super::parse_env_assignment(value) {
+                Ok((key, value)) => {
+                    env.insert(key, value);
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    return Ok(2);
+                }
+            },
+            other => {
+                eprintln!("unknown option: {other}");
+                return Ok(2);
+            }
+        }
+        index += 2;
+    }
+    let Some(command) = command else {
+        eprintln!("herdr agent harness-save requires --command");
+        return Ok(2);
+    };
+
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:harness:save".into(),
+        method: Method::AgentHarnessSave(crate::api::schema::AgentHarnessSaveParams {
+            name: name.clone(),
+            command,
+            env,
+        }),
+    })?)
+}
+
+fn agent_harness_delete(args: &[String]) -> std::io::Result<i32> {
+    let Some(name) = args.first().filter(|name| !name.starts_with("--")) else {
+        eprintln!("usage: herdr agent harness-delete <name>");
+        return Ok(2);
+    };
+
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:harness:delete".into(),
+        method: Method::AgentHarnessDelete(crate::api::schema::AgentHarnessDeleteParams {
+            name: name.clone(),
+        }),
+    })?)
+}
+
+fn agent_harness_import_aliases(args: &[String]) -> std::io::Result<i32> {
+    let mut path = None;
+    let mut names = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--file" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("missing value for --file");
+                    return Ok(2);
+                };
+                path = Some(value.clone());
+                index += 2;
+            }
+            other if other.starts_with("--") => {
+                eprintln!("unknown option: {other}");
+                return Ok(2);
+            }
+            other => {
+                names.push(other.to_string());
+                index += 1;
+            }
+        }
+    }
+
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:harness:import".into(),
+        method: Method::AgentHarnessImportAliases(
+            crate::api::schema::AgentHarnessImportAliasesParams { path, names },
+        ),
+    })?)
+}
+
 fn agent_get(args: &[String]) -> std::io::Result<i32> {
     let Some(target) = args.first() else {
         eprintln!("usage: herdr agent get <target>");
@@ -944,6 +1040,11 @@ fn print_agent_help() {
     eprintln!("  herdr agent profile-create <name> --harness NAME [--prompt-file PATH] [--description TEXT] [--cwd PATH] [--arg VALUE]...");
     eprintln!("  herdr agent profile-update <name> [--name NEW] [--harness NAME] [--prompt-file PATH] [--description TEXT] [--cwd PATH] [--arg VALUE]...");
     eprintln!("  herdr agent profile-delete <name> [--delete-prompt-file]");
+    eprintln!(
+        "  herdr agent harness-save <name> --command '<cmd> {{prompt}}' [--env KEY=VALUE]..."
+    );
+    eprintln!("  herdr agent harness-delete <name>");
+    eprintln!("  herdr agent harness-import-aliases [--file PATH] [alias...]");
     eprintln!("  herdr agent get <target>");
     eprintln!("  herdr agent read <target> [--source visible|recent|recent-unwrapped|detection] [--lines N] [--format text|ansi] [--ansi]");
     eprintln!("  herdr agent send-keys <target> <key> [key ...]");

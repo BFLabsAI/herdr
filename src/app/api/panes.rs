@@ -2219,6 +2219,124 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn api_agent_harness_save_adds_a_custom_harness() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let (mut app, dir) = app_with_scratch_config("harness-save");
+
+        let response = app.handle_agent_harness_save(
+            "req".into(),
+            crate::api::schema::AgentHarnessSaveParams {
+                name: "claude-fast".into(),
+                command: vec![
+                    "claude".into(),
+                    "--dangerously-skip-permissions".into(),
+                    "--append-system-prompt".into(),
+                    "{prompt}".into(),
+                ],
+                env: [("IS_SANDBOX".to_string(), "1".to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+        );
+
+        assert!(!response.contains("\"error\""), "save failed: {response}");
+        let saved = crate::agent_profile::find_harness(&app.state.agent_harnesses, "claude-fast")
+            .expect("harness registered");
+        assert_eq!(saved.command[1], "--dangerously-skip-permissions");
+        assert_eq!(saved.env.get("IS_SANDBOX").map(String::as_str), Some("1"));
+        // Built-ins remain available alongside it.
+        assert!(crate::agent_profile::find_harness(&app.state.agent_harnesses, "claude").is_some());
+
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn api_agent_harness_delete_refuses_while_a_persona_uses_it() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let (mut app, dir) = app_with_scratch_config("harness-in-use");
+        app.handle_agent_harness_save(
+            "req".into(),
+            crate::api::schema::AgentHarnessSaveParams {
+                name: "claude-fast".into(),
+                command: vec![
+                    "claude".into(),
+                    "--append-system-prompt".into(),
+                    "{prompt}".into(),
+                ],
+                env: Default::default(),
+            },
+        );
+        app.handle_agent_profile_create(
+            "req".into(),
+            crate::api::schema::AgentProfileCreateParams {
+                name: "orq".into(),
+                harness: Some("claude-fast".into()),
+                ..Default::default()
+            },
+        );
+
+        let response = app.handle_agent_harness_delete(
+            "req".into(),
+            crate::api::schema::AgentHarnessDeleteParams {
+                name: "claude-fast".into(),
+            },
+        );
+
+        // Deleting would leave the persona unlaunchable.
+        assert_eq!(metadata_error_code(&response), "agent_harness_in_use");
+        assert!(
+            crate::agent_profile::find_harness(&app.state.agent_harnesses, "claude-fast").is_some()
+        );
+
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn api_agent_harness_import_turns_an_alias_into_a_harness() {
+        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let (mut app, dir) = app_with_scratch_config("harness-import");
+        let rc = dir.join("bashrc");
+        std::fs::write(
+            &rc,
+            "alias ll='ls -la'\nalias claudefast='IS_SANDBOX=1 claude --dangerously-skip-permissions'\n",
+        )
+        .unwrap();
+
+        let response = app.handle_agent_harness_import_aliases(
+            "req".into(),
+            crate::api::schema::AgentHarnessImportAliasesParams {
+                path: Some(rc.to_string_lossy().into_owned()),
+                names: vec!["claudefast".into()],
+            },
+        );
+
+        assert!(!response.contains("\"error\""), "import failed: {response}");
+        let imported = crate::agent_profile::find_harness(&app.state.agent_harnesses, "claudefast")
+            .expect("alias imported");
+        // The alias had no placeholder; the claude prompt flag is borrowed.
+        assert_eq!(
+            imported.command,
+            vec![
+                "claude",
+                "--dangerously-skip-permissions",
+                "--append-system-prompt",
+                "{prompt}"
+            ]
+        );
+        assert_eq!(
+            imported.env.get("IS_SANDBOX").map(String::as_str),
+            Some("1")
+        );
+        // Only the requested alias was imported.
+        assert!(crate::agent_profile::find_harness(&app.state.agent_harnesses, "ll").is_none());
+
+        std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn api_pane_split_rejects_unknown_profile() {
         let mut app = app_for_split();
 

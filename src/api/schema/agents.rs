@@ -253,6 +253,31 @@ pub struct AgentProfileDeleteParams {
     pub delete_prompt_file: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default)]
+pub struct AgentHarnessSaveParams {
+    pub name: String,
+    /// Full argv template. Use `{prompt}` or `{prompt_file}` to receive the
+    /// persona prompt.
+    pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub env: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default)]
+pub struct AgentHarnessDeleteParams {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default)]
+pub struct AgentHarnessImportAliasesParams {
+    /// Shell rc file to read. Defaults to the user's `.bashrc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Only import these alias names. Empty imports every alias found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+}
+
 /// A registered harness, as reported by `agent.harness.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentHarnessInfo {

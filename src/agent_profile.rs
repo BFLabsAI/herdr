@@ -249,6 +249,180 @@ pub fn shell_command_line(argv: &[String]) -> String {
         .join(" ")
 }
 
+/// Split a command line into argv, honouring quotes the way a shell would.
+///
+/// The inverse of [`shell_command_line`], used to read a harness command that
+/// the user typed as one line.
+pub fn split_shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut chars = line.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            ch if ch.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            '\'' => {
+                started = true;
+                for ch in chars.by_ref() {
+                    if ch == '\'' {
+                        break;
+                    }
+                    current.push(ch);
+                }
+            }
+            '"' => {
+                started = true;
+                while let Some(ch) = chars.next() {
+                    match ch {
+                        '"' => break,
+                        // Inside double quotes a backslash only escapes a few
+                        // characters; anything else keeps the backslash.
+                        '\\' => match chars.peek() {
+                            Some(&next @ ('"' | '\\' | '$' | '`')) => {
+                                current.push(next);
+                                chars.next();
+                            }
+                            _ => current.push('\\'),
+                        },
+                        _ => current.push(ch),
+                    }
+                }
+            }
+            '\\' => {
+                started = true;
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+            }
+            _ => {
+                started = true;
+                current.push(ch);
+            }
+        }
+    }
+    if started {
+        words.push(current);
+    }
+    words
+}
+
+/// A shell alias turned into a harness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedAlias {
+    pub name: String,
+    pub command: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// Read `alias name='...'` lines out of a shell rc file.
+///
+/// Aliases only exist inside an interactive shell, so they cannot be launched
+/// directly by herdr — panes are spawned with argv and no shell. Converting one
+/// into a harness is what makes it usable in every path.
+///
+/// Leading `KEY=value` assignments become harness env, which is how a wrapper
+/// like `IS_SANDBOX=1 claude --flag` survives the translation.
+pub fn parse_shell_aliases(contents: &str) -> Vec<ImportedAlias> {
+    let mut found = Vec::new();
+    for line in contents.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("alias ") else {
+            continue;
+        };
+        let Some((name, value)) = rest.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        {
+            continue;
+        }
+        let value = value.trim();
+        let unquoted = value
+            .strip_prefix('\'')
+            .and_then(|rest| rest.strip_suffix('\''))
+            .or_else(|| {
+                value
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'))
+            })
+            .unwrap_or(value);
+
+        let mut words = split_shell_words(unquoted);
+        if words.is_empty() {
+            continue;
+        }
+        let mut env = Vec::new();
+        while let Some(first) = words.first() {
+            match first.split_once('=') {
+                Some((key, value))
+                    if !key.is_empty()
+                        && key.chars().all(|ch| {
+                            ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_'
+                        }) =>
+                {
+                    env.push((key.to_string(), value.to_string()));
+                    words.remove(0);
+                }
+                _ => break,
+            }
+        }
+        if words.is_empty() {
+            continue;
+        }
+        // A later definition of the same alias wins, matching shell behaviour.
+        found.retain(|existing: &ImportedAlias| existing.name != name);
+        found.push(ImportedAlias {
+            name: name.to_string(),
+            command: words,
+            env,
+        });
+    }
+    found
+}
+
+/// Give an imported alias a way to receive the persona prompt.
+///
+/// An alias has no prompt placeholder. When it wraps a CLI herdr already knows,
+/// borrow that harness's prompt arguments so the import is usable immediately
+/// instead of silently dropping the persona prompt.
+pub fn attach_prompt_arguments(command: &[String]) -> Vec<String> {
+    let mut command = command.to_vec();
+    if command.iter().any(|arg| {
+        arg.contains(HARNESS_PROMPT_PLACEHOLDER) || arg.contains(HARNESS_PROMPT_FILE_PLACEHOLDER)
+    }) {
+        return command;
+    }
+    let Some(program) = command.first().map(|arg| {
+        std::path::Path::new(arg)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| arg.clone())
+    }) else {
+        return command;
+    };
+    let builtins = crate::config::builtin_agent_harnesses();
+    let Some(known) = builtins.iter().find(|harness| {
+        harness
+            .command
+            .first()
+            .is_some_and(|first| first.eq_ignore_ascii_case(&program))
+    }) else {
+        return command;
+    };
+    command.extend(known.command.iter().skip(1).cloned());
+    command
+}
+
 fn quote_shell_arg(arg: &str) -> String {
     if arg.is_empty() {
         return "''".to_string();
@@ -810,6 +984,107 @@ mod tests {
             r#"claude --append-system-prompt $'You are "orq".\n\nDelegate.'"#
         );
         assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn shell_words_round_trip_through_quoting() {
+        let argv = vec![
+            "claude".to_string(),
+            "--append-system-prompt".to_string(),
+            "say \"hi\" it's fine".to_string(),
+        ];
+
+        let parsed = split_shell_words(&shell_command_line(&argv));
+
+        assert_eq!(parsed, argv);
+    }
+
+    #[test]
+    fn splitting_honours_both_quote_styles() {
+        assert_eq!(
+            split_shell_words(r#"cmd 'um dois' "tres quatro" cinco"#),
+            vec!["cmd", "um dois", "tres quatro", "cinco"]
+        );
+        assert_eq!(split_shell_words("   "), Vec::<String>::new());
+        assert_eq!(split_shell_words("cmd ''"), vec!["cmd", ""]);
+    }
+
+    #[test]
+    fn an_alias_becomes_a_harness_with_env_split_out() {
+        let rc = "alias claudefast='IS_SANDBOX=1 claude --dangerously-skip-permissions'\n";
+
+        let aliases = parse_shell_aliases(rc);
+
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].name, "claudefast");
+        assert_eq!(
+            aliases[0].command,
+            vec!["claude", "--dangerously-skip-permissions"]
+        );
+        assert_eq!(
+            aliases[0].env,
+            vec![("IS_SANDBOX".to_string(), "1".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_redefined_alias_keeps_the_last_definition() {
+        // Shell behaviour: the later definition wins.
+        let rc = "alias claudefast='claude --old'\nalias claudefast='claude --new'\n";
+
+        let aliases = parse_shell_aliases(rc);
+
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].command, vec!["claude", "--new"]);
+    }
+
+    #[test]
+    fn non_alias_lines_are_ignored() {
+        let rc = "# alias comentado\nexport FOO=1\nalias ='vazio'\nalias ll='ls -la'\n";
+
+        let aliases = parse_shell_aliases(rc);
+
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].name, "ll");
+    }
+
+    #[test]
+    fn an_imported_alias_gains_the_prompt_arguments_of_its_cli() {
+        let command = vec![
+            "claude".to_string(),
+            "--dangerously-skip-permissions".to_string(),
+        ];
+
+        let with_prompt = attach_prompt_arguments(&command);
+
+        // Without this the persona prompt would be silently dropped.
+        assert_eq!(
+            with_prompt,
+            vec![
+                "claude",
+                "--dangerously-skip-permissions",
+                "--append-system-prompt",
+                "{prompt}"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_cli_is_imported_untouched() {
+        let command = vec!["minha-cli".to_string(), "--flag".to_string()];
+
+        assert_eq!(attach_prompt_arguments(&command), command);
+    }
+
+    #[test]
+    fn a_command_that_already_takes_a_prompt_is_left_alone() {
+        let command = vec![
+            "claude".to_string(),
+            "--system-prompt".to_string(),
+            "{prompt}".to_string(),
+        ];
+
+        assert_eq!(attach_prompt_arguments(&command), command);
     }
 
     #[test]
