@@ -1221,6 +1221,13 @@ pub enum ContextMenuKind {
     /// Persona picker shown while creating a space, offering a plain shell or
     /// one of the configured personas.
     NewWorkspaceProfile,
+    /// Persona picker for running a persona in a pane that is already open,
+    /// instead of splitting into a new one.
+    PaneRunProfile {
+        ws_idx: usize,
+        tab_idx: usize,
+        pane_id: PaneId,
+    },
     /// Follow-up menu shown after choosing a split direction, letting the user
     /// pick a plain shell or one of the configured agent profiles. Its entries
     /// are runtime values, so they live in `ContextMenuState::dynamic_items`.
@@ -1260,7 +1267,9 @@ impl ContextMenuState {
 
     pub fn items(&self) -> Vec<&str> {
         match self.kind {
-            ContextMenuKind::PaneSplitProfile { .. } | ContextMenuKind::NewWorkspaceProfile => {
+            ContextMenuKind::PaneSplitProfile { .. }
+            | ContextMenuKind::PaneRunProfile { .. }
+            | ContextMenuKind::NewWorkspaceProfile => {
                 self.dynamic_items.iter().map(String::as_str).collect()
             }
             _ => self.static_items().to_vec(),
@@ -1269,7 +1278,9 @@ impl ContextMenuState {
 
     fn static_items(&self) -> &'static [&'static str] {
         match self.kind {
-            ContextMenuKind::PaneSplitProfile { .. } | ContextMenuKind::NewWorkspaceProfile => &[],
+            ContextMenuKind::PaneSplitProfile { .. }
+            | ContextMenuKind::PaneRunProfile { .. }
+            | ContextMenuKind::NewWorkspaceProfile => &[],
             ContextMenuKind::Workspace { .. } => &["Rename", "Close"],
             ContextMenuKind::GitWorkspace {
                 is_linked_worktree: false,
@@ -1311,6 +1322,7 @@ impl ContextMenuState {
                 ..
             } => &[
                 "Rename pane",
+                "Run persona",
                 "Clear pane name",
                 "Swap with focused pane",
                 "Split right",
@@ -1324,6 +1336,7 @@ impl ContextMenuState {
                 ..
             } => &[
                 "Rename pane",
+                "Run persona",
                 "Swap with focused pane",
                 "Split right",
                 "Split down",
@@ -1336,6 +1349,7 @@ impl ContextMenuState {
                 ..
             } => &[
                 "Rename pane",
+                "Run persona",
                 "Clear pane name",
                 "Split right",
                 "Split down",
@@ -1348,6 +1362,7 @@ impl ContextMenuState {
                 ..
             } => &[
                 "Rename pane",
+                "Run persona",
                 "Split right",
                 "Split down",
                 "Zoom",
@@ -2366,6 +2381,11 @@ impl AppState {
                     tab_idx,
                     pane_id,
                     ..
+                }
+                | ContextMenuKind::PaneRunProfile {
+                    ws_idx,
+                    tab_idx,
+                    pane_id,
                 } => {
                     assert_tab_index(ws_idx, tab_idx, "context menu split profile tab");
                     assert!(

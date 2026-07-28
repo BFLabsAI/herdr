@@ -202,6 +202,46 @@ pub fn compose_prompt(profile_name: &str, prompt: &str) -> String {
     }
 }
 
+/// Render an argv as a single shell command line.
+///
+/// Used to run a persona in a shell that is already open, where the command has
+/// to be typed instead of spawned. Arguments carrying a newline are emitted as
+/// ANSI-C quoted strings (`$'...'`) so the whole command stays on one line — a
+/// literal newline would be read as Enter by the shell and split the command.
+///
+/// Assumes a bash/zsh-compatible shell, which is what `$'...'` requires.
+pub fn shell_command_line(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| quote_shell_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn quote_shell_arg(arg: &str) -> String {
+    if arg.is_empty() {
+        return "''".to_string();
+    }
+    // Plain words need no quoting at all.
+    if arg
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || "-_./=:@,+".contains(ch))
+    {
+        return arg.to_string();
+    }
+    if arg.contains('\n') || arg.contains('\r') || arg.contains('\t') {
+        let escaped = arg
+            .replace('\\', "\\\\")
+            .replace('\'', "\\'")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t");
+        return format!("$'{escaped}'");
+    }
+    // Single quotes protect everything else; the only character that cannot
+    // appear inside them is the quote itself.
+    format!("'{}'", arg.replace('\'', r"'\''"))
+}
+
 fn expand_placeholders(value: &str, prompt: &str, prompt_path: &str) -> String {
     value
         .replace(HARNESS_PROMPT_PLACEHOLDER, prompt)
@@ -651,6 +691,60 @@ mod tests {
             prompt_file_path(&profile),
             Some(PathBuf::from("/etc/herdr/persona.md"))
         );
+    }
+
+    #[test]
+    fn a_plain_word_is_not_quoted() {
+        assert_eq!(shell_command_line(&["claude".into()]), "claude");
+        assert_eq!(
+            shell_command_line(&["--append-system-prompt".into()]),
+            "--append-system-prompt"
+        );
+    }
+
+    #[test]
+    fn quotes_and_dollars_are_neutralised() {
+        let line = shell_command_line(&[r#"say "hi" and $(rm -rf /)"#.into()]);
+
+        // Single quotes stop the shell from expanding or splitting anything.
+        assert_eq!(line, r#"'say "hi" and $(rm -rf /)'"#);
+    }
+
+    #[test]
+    fn an_embedded_single_quote_is_escaped() {
+        let line = shell_command_line(&["it's fine".into()]);
+
+        // Closes the quote, emits an escaped quote, reopens: 'it'\''s fine'
+        assert_eq!(line, "'it'\\''s fine'");
+    }
+
+    #[test]
+    fn a_multiline_prompt_stays_on_one_line() {
+        let line = shell_command_line(&["linha um\n\nlinha dois".into()]);
+
+        // A literal newline would be read as Enter and split the command.
+        assert!(
+            !line.contains('\n'),
+            "command must stay on one line: {line}"
+        );
+        assert_eq!(line, r"$'linha um\n\nlinha dois'");
+    }
+
+    #[test]
+    fn a_full_persona_command_is_runnable_in_a_shell() {
+        let argv = vec![
+            "claude".to_string(),
+            "--append-system-prompt".to_string(),
+            "You are \"orq\".\n\nDelegate.".to_string(),
+        ];
+
+        let line = shell_command_line(&argv);
+
+        assert_eq!(
+            line,
+            r#"claude --append-system-prompt $'You are "orq".\n\nDelegate.'"#
+        );
+        assert!(!line.contains('\n'));
     }
 
     #[test]

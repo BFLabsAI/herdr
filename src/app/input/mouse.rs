@@ -2987,17 +2987,30 @@ mod tests {
         app.state.selected = 0;
         let pane_id = app.state.workspaces[0].tabs[0].root_pane;
         let runtime_count = app.terminal_runtimes.len();
+        let kind = ContextMenuKind::Pane {
+            ws_idx: 0,
+            tab_idx: 0,
+            pane_id,
+            source_pane_id: None,
+            has_manual_label: false,
+        };
+        // Select by label so the test survives new entries in the pane menu.
+        let split_idx = ContextMenuState {
+            kind: kind.clone(),
+            x: 0,
+            y: 0,
+            list: MenuListState::new(0),
+            dynamic_items: Vec::new(),
+        }
+        .items()
+        .iter()
+        .position(|item| *item == "Split right")
+        .expect("split right item");
         app.state.context_menu = Some(ContextMenuState {
-            kind: ContextMenuKind::Pane {
-                ws_idx: 0,
-                tab_idx: 0,
-                pane_id,
-                source_pane_id: None,
-                has_manual_label: false,
-            },
+            kind,
             x: 2,
             y: 2,
-            list: MenuListState::new(1),
+            list: MenuListState::new(split_idx),
             dynamic_items: Vec::new(),
         });
         app.state.mode = Mode::ContextMenu;

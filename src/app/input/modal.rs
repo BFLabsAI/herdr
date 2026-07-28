@@ -1102,6 +1102,54 @@ impl App {
         cancel_rename_modal(&mut self.state);
     }
 
+    /// Type a persona's command into a pane that is already open, instead of
+    /// splitting into a new one.
+    ///
+    /// The pane keeps its shell; the command is typed and submitted, so this
+    /// only makes sense on a pane sitting at a prompt.
+    pub(crate) fn run_persona_in_pane(
+        &mut self,
+        ws_idx: usize,
+        pane_id: crate::layout::PaneId,
+        persona: &str,
+    ) {
+        let resolved = match self.state.resolve_agent_profile(persona) {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                self.state.config_diagnostic = Some(err.to_string());
+                return;
+            }
+        };
+        let Some(public_pane_id) = self.public_pane_id(ws_idx, pane_id) else {
+            return;
+        };
+
+        // Env from the persona is prefixed inline so the pane keeps its own
+        // environment untouched for anything else it runs later.
+        let mut line = String::new();
+        let mut env_keys: Vec<&String> = resolved.env.keys().collect();
+        env_keys.sort();
+        for key in env_keys {
+            if let Some(value) = resolved.env.get(key) {
+                line.push_str(&format!(
+                    "{key}={} ",
+                    crate::agent_profile::shell_command_line(std::slice::from_ref(value))
+                ));
+            }
+        }
+        line.push_str(&crate::agent_profile::shell_command_line(&resolved.argv));
+        line.push('\n');
+
+        self.runtime_pane_send_text(
+            "tui.pane.run_persona",
+            crate::api::schema::PaneSendTextParams {
+                pane_id: public_pane_id,
+                text: line,
+            },
+        );
+        self.focus_pane_internal_via_api(ws_idx, pane_id);
+    }
+
     /// Ask what should run in the space being created: a plain shell or one of
     /// the configured personas.
     pub(crate) fn open_new_workspace_profile_menu(&mut self, request_id: &'static str) {
@@ -1368,6 +1416,56 @@ impl App {
                         },
                     );
                     self.focus_pane_internal_via_api(ws_idx, source_pane_id);
+                }
+                self.state.mode = Mode::Terminal;
+            }
+            (
+                ContextMenuKind::Pane {
+                    ws_idx,
+                    tab_idx,
+                    pane_id,
+                    ..
+                },
+                Some("Run persona"),
+            ) => {
+                if self.state.agent_profiles.is_empty() {
+                    // Nothing to run yet — send the user where personas are made
+                    // instead of opening an empty menu.
+                    self.state.open_agent_profile_editor();
+                } else {
+                    let items: Vec<String> = self
+                        .state
+                        .agent_profiles
+                        .iter()
+                        .map(split_profile_menu_label)
+                        .collect();
+                    self.state.context_menu = Some(ContextMenuState::with_dynamic_items(
+                        ContextMenuKind::PaneRunProfile {
+                            ws_idx,
+                            tab_idx,
+                            pane_id,
+                        },
+                        menu.x,
+                        menu.y,
+                        items,
+                    ));
+                    self.state.mode = Mode::ContextMenu;
+                }
+            }
+            (
+                ContextMenuKind::PaneRunProfile {
+                    ws_idx, pane_id, ..
+                },
+                Some(label),
+            ) => {
+                if let Some(persona) = self
+                    .state
+                    .agent_profiles
+                    .iter()
+                    .find(|profile| split_profile_menu_label(profile) == label)
+                    .map(|profile| profile.name.clone())
+                {
+                    self.run_persona_in_pane(ws_idx, pane_id, &persona);
                 }
                 self.state.mode = Mode::Terminal;
             }
@@ -2441,6 +2539,45 @@ mod tests {
             "menu should be centred, not pinned near the left edge (x={})",
             menu.x
         );
+    }
+
+    #[test]
+    fn the_pane_menu_offers_running_a_persona() {
+        let (_app, menu) = app_with_pane_context_menu(Vec::new());
+
+        assert!(menu.items().contains(&"Run persona"));
+    }
+
+    #[test]
+    fn run_persona_lists_the_configured_personas() {
+        let (mut app, menu) = app_with_pane_context_menu(vec![
+            test_profile("orquestrador", Some("Coordena")),
+            test_profile("revisor", None),
+        ]);
+        let idx = menu_item_index(&menu, "Run persona");
+
+        app.apply_context_menu_action_via_api(menu, idx);
+
+        let submenu = app.state.context_menu.as_ref().expect("persona submenu");
+        assert!(matches!(
+            submenu.kind,
+            ContextMenuKind::PaneRunProfile { .. }
+        ));
+        // No "Normal shell" here: the pane already is a shell.
+        assert_eq!(submenu.items(), vec!["orquestrador - Coordena", "revisor"]);
+        app.state.assert_invariants_for_test();
+    }
+
+    #[test]
+    fn run_persona_without_personas_opens_the_editor() {
+        let (mut app, menu) = app_with_pane_context_menu(Vec::new());
+        let idx = menu_item_index(&menu, "Run persona");
+
+        app.apply_context_menu_action_via_api(menu, idx);
+
+        // An empty submenu would be a dead end; send the user where personas
+        // are created instead.
+        assert_eq!(app.state.mode, Mode::AgentProfiles);
     }
 
     #[tokio::test]

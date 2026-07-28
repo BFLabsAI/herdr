@@ -141,6 +141,14 @@ impl App {
         self.dispatch_runtime_mutation(id, Method::PaneZoom(params))
     }
 
+    pub(crate) fn runtime_pane_send_text(
+        &mut self,
+        id: &'static str,
+        params: crate::api::schema::PaneSendTextParams,
+    ) -> String {
+        self.dispatch_runtime_mutation(id, Method::PaneSendText(params))
+    }
+
     pub(crate) fn runtime_agent_profile_create(
         &mut self,
         id: &'static str,
