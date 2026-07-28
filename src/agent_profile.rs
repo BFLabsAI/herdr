@@ -195,11 +195,43 @@ pub fn compose_prompt(profile_name: &str, prompt: &str) -> String {
          identity: introduce yourself as {name} and stay in that role. Your \
          underlying tools and capabilities are unchanged."
     );
+    let environment = environment_briefing();
     if prompt.is_empty() {
-        identity
+        format!("{identity}\n\n{environment}")
     } else {
-        format!("{identity}\n\n{prompt}")
+        format!("{identity}\n\n{environment}\n\n{prompt}")
     }
+}
+
+/// Tells the agent where it is running and how to start other agents.
+///
+/// A machine usually has several ways to run an agent — tmux, another
+/// multiplexer, a bare shell — and an agent asked to "start another agent" has
+/// no way to know which one it is inside. It guesses, and the guess is often
+/// wrong. Herdr does know, so it says so.
+///
+/// The command name is derived from the build rather than hardcoded: a
+/// development build is invoked as `herdr-dev` and a release build as `herdr`,
+/// so this text stays correct after a release without anyone editing it.
+fn environment_briefing() -> String {
+    let cmd = crate::config::app_dir_name();
+    let mut briefing = format!(
+        "You are running inside a herdr pane. Herdr is the terminal workspace \
+         manager around you, and `{cmd}` is its command. To start another \
+         agent, launch a persona through herdr rather than tmux or any other \
+         multiplexer:\n\
+         \x20 {cmd} agent profiles                                        # personas available\n\
+         \x20 {cmd} pane split --current --direction right --profile NAME # agent beside you\n\
+         \x20 {cmd} workspace create --profile NAME                       # agent in a new space\n\
+         Use the `herdr-expert` skill for anything else about herdr."
+    );
+    if cmd != "herdr" {
+        briefing.push_str(&format!(
+            "\nThis is a development build: use `{cmd}`, never plain `herdr` — \
+             that is a separate install talking to a different server."
+        ));
+    }
+    briefing
 }
 
 /// Render an argv as a single shell command line.
@@ -529,6 +561,39 @@ mod tests {
         assert!(composed.contains("introduce yourself as orquestrador"));
         assert!(
             composed.ends_with("Aqui vamos criar o orquestrador de agentes que delega tarefas.")
+        );
+    }
+
+    #[test]
+    fn the_prompt_tells_the_agent_it_is_inside_herdr() {
+        let composed = compose_prompt("orquestrador", "Delega tudo.");
+
+        // The whole point: an agent asked to start another agent should not
+        // have to guess between herdr, tmux and whatever else is installed.
+        assert!(composed.contains("inside a herdr pane"));
+        assert!(composed.contains("rather than tmux"));
+        assert!(composed.contains("pane split --current"));
+        assert!(composed.contains("workspace create --profile"));
+        assert!(composed.contains("herdr-expert"));
+        // Identity first, environment second, the user's own prompt last.
+        assert!(composed.starts_with("You are running as"));
+        assert!(composed.ends_with("Delega tudo."));
+    }
+
+    #[test]
+    fn the_command_name_matches_the_build() {
+        let composed = compose_prompt("persona", "");
+        let expected = crate::config::app_dir_name();
+
+        assert!(
+            composed.contains(&format!("{expected} agent profiles")),
+            "commands should use the name this build is invoked by"
+        );
+        // A development build has to warn, or the agent calls the wrong install.
+        assert_eq!(
+            composed.contains("development build"),
+            expected != "herdr",
+            "the dev warning must track the build, not be hardcoded"
         );
     }
 

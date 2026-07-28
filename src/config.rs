@@ -42,7 +42,8 @@ pub const DEFAULT_SCROLLBACK_LIMIT_BYTES: usize = 10_000_000;
 pub const DEFAULT_MOUSE_SCROLL_LINES: usize = 3;
 pub const DEFAULT_MOBILE_WIDTH_THRESHOLD: u16 = 64;
 
-#[cfg(test)]
+/// `herdr` on release builds, `herdr-dev` on development builds — which is
+/// also the command name the two installs are invoked by.
 pub(crate) fn app_dir_name() -> &'static str {
     io::app_dir_name()
 }
